@@ -70,6 +70,22 @@ label.chk.big{font-size:20px;font-weight:800;min-height:72px}label.chk.big input
 .run-live{border:2px solid var(--grn)}
 .run-paused{border:2px solid var(--amb)}
 .btn.glove{min-height:72px;font-size:20px}
+/* v6.8 New run / new hole sheet */
+.nrtog{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 12px}
+.nrtog label.nrt{position:relative;margin:0}
+.nrtog label.nrt input{position:absolute;opacity:0;width:100%;height:100%;min-height:0;margin:0;left:0;top:0}
+.nrtog label.nrt span{display:flex;align-items:center;justify-content:center;min-height:88px;border-radius:16px;border:3px solid var(--line);background:var(--card2);color:var(--tx);font-size:26px;font-weight:900;letter-spacing:.03em}
+.nrtog label.nrt input:checked+span{background:var(--amb);color:#111;border-color:var(--amb)}
+.nrtog label.nrt input:focus-visible+span{outline:3px solid var(--blu)}
+#nrSheet{display:flex;flex-direction:column;max-height:92vh;overflow:hidden;padding-bottom:0}
+#nrSheet form#mf{display:flex;flex-direction:column;min-height:0;flex:1;max-height:100%;margin:0}
+#nrSheet .nrbody{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}
+#nrSheet input[name=hole],#nrSheet input[name=sd]{font-size:26px;font-weight:800;min-height:68px}
+#nrSheet .nrwhat{background:var(--card2);border:2px solid var(--line);border-radius:12px;padding:10px;margin:0 0 12px;font-size:16px}
+#nrSheet .nrwhat.blk{border-color:var(--red);color:#ffb4b4}
+#nrSheet .err{color:var(--red);font-weight:800;margin:0 0 10px}
+#nrSheet .nrfoot{flex:none;position:sticky;bottom:0;background:var(--card);padding:10px 14px calc(12px + env(safe-area-inset-bottom));margin:0 -14px;border-top:2px solid var(--line);z-index:2}
+#nrSheet .nrfoot .btn{margin-bottom:0}
 .pill{display:inline-block;border-radius:20px;padding:2px 8px;font-size:12px;font-weight:800;background:var(--card2);color:var(--amb)}
 table{border-collapse:collapse;width:100%}
 .tbl td,.tbl th{border:1px solid var(--line);padding:6px;font-size:14px;text-align:left}
@@ -230,6 +246,7 @@ function takeSafe0(reason){try{if(localStorage.getItem(SAFE0)!=null)return true}
  if(!safe0Valid(raw))return true;
  let n=null;try{n=dataCounts(JSON.parse(raw)).days}catch(e){}return storeSafe(SAFE0,raw,SAFE0_META,{savedAt:Date.now(),days:n,reason:reason||''})}
 function allDays(){return Object.values((S&&S.days)||{}).filter(d=>d&&typeof d==='object')}
+function newRunOk(n){return !!n&&typeof n==='object'&&!Array.isArray(n)&&typeof n.t==='number'&&isFinite(n.t)&&['edit','reuse','new','split'].includes(n.mode)&&(n.prev==null||(typeof n.prev==='object'&&!Array.isArray(n.prev)))}
 function load(){
  loadError=null;
  let raw=null;
@@ -240,7 +257,7 @@ function load(){
  if(unusable){
   try{localStorage.setItem('ffdt.v1.bak',raw)}catch(e){storeWarn=STORE_FULL}
   loadError="Saved data couldn't be read, restore a backup";
-  S={v:6,days:{},cur:null,run:null,_corrupt:true};
+  S={v:7,days:{},cur:null,run:null,_corrupt:true};
   S.settings=Object.assign(JSON.parse(JSON.stringify(DEF)),{map:Object.assign({},DEFMAP)});
   return;
  }
@@ -310,9 +327,15 @@ function load(){
   if(!st.bitLifeDismissed||typeof st.bitLifeDismissed!=='object'||Array.isArray(st.bitLifeDismissed))st.bitLifeDismissed={};
   if(typeof st.drillType!=='string')st.drillType='A5';if(st.drillNumber==null)st.drillNumber='';
   if((S.v||1)<6)S.v=6;
+  // v7 (New run / new hole): a shift may carry day.newRun = {t,mode,prev} (how it was started). Missing = started the usual way. Nothing is added to old days
+  // (they stay byte-identical); a damaged value is dropped. The calendar change a new run makes uses the existing settings.rotaAnchors, so no other fields change.
+  allDays().forEach(d=>{if('newRun' in d&&!newRunOk(d.newRun))delete d.newRun});
+  Object.values(S.crossDays).forEach(d=>{if(d&&typeof d==='object'&&'newRun' in d&&!newRunOk(d.newRun))delete d.newRun});
+  if((S.v||1)<7)S.v=7;
   if('fixUndo' in S)delete S.fixUndo; // v6.1 QA62-7: the fix undo lives in ffdt.fixundo now; an r2 test build kept it here – dropped (in memory only, never rewrites old data)
 
-  if((S.v||1)>verIn){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){storeWarn='⚠ Phone storage is full – the upgraded data is not saved yet (your old data is untouched). Export a backup now (Settings → Export backup).'}}
+  // v6→v7 is in memory on load, like the v6.x defaults: stored v6 data stays byte-identical until the next normal save writes v:7. Older data (<v6) is still written at once.
+  if((S.v||1)>verIn&&verIn<6){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){storeWarn='⚠ Phone storage is full – the upgraded data is not saved yet (your old data is untouched). Export a backup now (Settings → Export backup).'}}
   // v6.3: oil change log – default when missing (in memory only; it is stored with the next save, so old data stays byte-identical on load)
   if(!S.maint||typeof S.maint!=='object'||Array.isArray(S.maint))S.maint={log:[],dismissed:null};else{if(!Array.isArray(S.maint.log))S.maint.log=[];if(!('dismissed' in S.maint))S.maint.dismissed=null}
   try{tpFill()}catch(e){} // v6.6: travel + pre-op on quick-add days (in memory; written with the next save)
@@ -321,7 +344,7 @@ function load(){
  }catch(e){
   try{if(raw)localStorage.setItem('ffdt.v1.bak',raw)}catch(x){storeWarn=STORE_FULL}
   loadError="Saved data couldn't be read, restore a backup";
-  if(!S||typeof S!=='object'){S={v:6,days:{},cur:null,run:null,_corrupt:true};S.settings=Object.assign(JSON.parse(JSON.stringify(DEF)),{map:Object.assign({},DEFMAP)})}
+  if(!S||typeof S!=='object'){S={v:7,days:{},cur:null,run:null,_corrupt:true};S.settings=Object.assign(JSON.parse(JSON.stringify(DEF)),{map:Object.assign({},DEFMAP)})}
   else S._corrupt=true;
  }
 }
@@ -571,8 +594,10 @@ function tpFillOn(o){if(!o||typeof o!=='object'||o._corrupt||!o.days||typeof o.d
 let tpAdded=0;
 function tpFill(){if(!S||S._corrupt)return 0;const n=tpFillOn(S);tpAdded+=n;return n}
 const tpTake=()=>{const n=tpAdded;tpAdded=0;return n};
+const shiftPair=d=>(d&&d.date||'')+'|'+(d&&d.shift==='Day'?'Day':'Night');
+function uniqueShifts(days){const s=new Set();(days||[]).forEach(d=>{if(d)s.add(shiftPair(d))});return s.size}
 function agg(days){
- const o={days:days.length,reamAdd:0,coredM:0,dir:0,cred:0,dirM:0,counted:0,runs:0,dirRuns:0,blocks:0,B:{},total:0,rodPulls:0,rods:0,tests:0,bitCh:0,cross:{m:0,dir:0,cred:0,dirM:0,counted:0,rp:0},cons:{}};
+ const o={days:uniqueShifts(days),reamAdd:0,coredM:0,dir:0,cred:0,dirM:0,counted:0,runs:0,dirRuns:0,blocks:0,B:{},total:0,rodPulls:0,rods:0,tests:0,bitCh:0,cross:{m:0,dir:0,cred:0,dirM:0,counted:0,rp:0},cons:{}};
  BUCKETS.forEach(b=>o.B[b]=0);
  days.forEach(d=>{const c=dayCalc(d);o.coredM+=c.coredM;o.total+=c.total;Object.entries(c.B).forEach(([k,v])=>o.B[k]=(o.B[k]||0)+v.h);
   const mc=c.mine;o.reamAdd+=mc.reamAdd||0;o.dir+=mc.dir;o.cred+=mc.cred;o.dirM+=mc.dirM;o.counted+=mc.counted;o.dirRuns+=(d.runs||[]).filter(r=>r.dir).length;o.runs+=(d.runs||[]).length;(d.runs||[]).forEach(r=>o.blocks+=runStats(r).blocks);
@@ -760,18 +785,19 @@ function wrapHtml(d){const w=wrapData(d);
  <h3 style="color:var(--blu)">Pay hours</h3>${w.cats.map(([k,h])=>`<div class="kv"><span>${esc(k)}</span><b>${th(h)}</b></div>`).join('')}
  <div class="kv"><span><b>TOTAL HOURS</b></span><b class="amb" id="wrapTotal">${th(w.total)||0}</b></div>
  ${w.noFtAsk?`<div class="warn" id="wrapNoFt">⚠ Extra Total is unconfirmed – answer it on the Shift tab.</div>`:''}</div>`}
-function needDay(){return `<div class="card c" id="needDay"><h2>No shift open</h2><p class="mut">Tap START NEW DAY to begin. It fills in the date, crew, hole and depth for you.</p>${startDayBtn()}${daysBtn()}<button class="btn ghost" data-a="newShift" id="newShiftBtn">＋ Blank shift for today (no carry-over)</button></div>`}
+function needDay(){return `<div class="card c" id="needDay"><h2>No shift open</h2><p class="mut">Tap START NEW DAY to begin. It fills in the date, crew, hole and depth for you.</p>${startDayBtn()}${newRunBtn()}${daysBtn()}<button class="btn ghost" data-a="newShift" id="newShiftBtn">＋ Blank shift for today (no carry-over)</button></div>`}
 /* v6.4 usability pass (Leo: "it should be very easy to use this app"): the big action sits at the top – END SHIFT while a shift is open,
  START NEW DAY when none is open or right after End shift. The everyday fields stay on screen; the rarely used ones (job, drill, bit,
  size, covered, travel / pre-op, extra metres, the cross-shift card, notes, blank shift) are under "More" – nothing was removed. */
 let shiftMore=false;
 const shiftOpen=d=>!!(d&&!d.endedAt);
 function startDayBtn(){return `<button class="btn huge grn" data-a="startDay" id="startDayBtn">▶ START NEW DAY</button>`}
+const newRunBtn=()=>`<button class="btn huge blu" data-a="newRun" id="newRunBtn" style="margin-top:10px">🕳 NEW RUN / NEW HOLE<br><span style="font-size:15px;font-weight:700">Day or Night · hole ID · starting depth</span></button>`; // v6.8
 const daysBtn=()=>`<button class="btn huge blu" data-a="tab" data-v="grid" id="daysBtn" style="margin-top:10px">📅 DAYS – who drilled what</button>`; // v6.5
 function shiftTop(d){
  if(shiftOpen(d))return `<div class="card" id="shiftTop"><div class="kv"><span id="shiftTopTxt">${esc(nice(d.date))} · ${esc(d.shift==='Day'?'Days':'Nights')} · ${esc(d.hole||'No hole')}</span><b class="amb">${fm(dayDepth(d))||'—'} m</b></div>
- <button class="btn huge red" data-a="endDay" id="endDayBtn">🏁 END SHIFT</button>${daysBtn()}</div>`;
- return `<div class="card" id="shiftTop">${d?`<p class="sm" id="shiftEndedTxt">✔ ${esc(nice(d.date))} ${esc(d.shift||'')} shift ended${d.endedAt?' at '+esc(hm(d.endedAt)):''} · ${fm(dayDepth(d))||'—'} m</p>`:''}${startDayBtn()}${daysBtn()}</div>`}
+ <button class="btn huge red" data-a="endDay" id="endDayBtn">🏁 END SHIFT</button>${newRunBtn()}${daysBtn()}</div>`;
+ return `<div class="card" id="shiftTop">${d?`<p class="sm" id="shiftEndedTxt">✔ ${esc(nice(d.date))} ${esc(d.shift||'')} shift ended${d.endedAt?' at '+esc(hm(d.endedAt)):''} · ${fm(dayDepth(d))||'—'} m</p>`:''}${startDayBtn()}${newRunBtn()}${daysBtn()}</div>`}
 function vShift(){
  const d=D();if(!d)return needDay()+maintCard()+recentCard();
  const c=d.cross||{},mc=mineCalc(d),more=shiftMore||!!mc.noFtAsk; // an unanswered Extra Total opens More so the question can be seen
@@ -1123,7 +1149,7 @@ function newDayObj(){
  const last=lastDay();const date=workDate();const defShift=schedType(date);const lc=Array.isArray(S.settings.lastCrew)?S.settings.lastCrew:[];
  const d={id:uid(),date,shift:defShift,job:last?.job||'',hole:last?.hole||'',size:last?.size||S.settings.size,driller:S.settings.driller,helper:lc[0]||last?.helper||'',helper2:lc[1]||'',drillType:String(last?.drillType||S.settings.drillType||'A5'),drillNumber:String(last?.drillNumber||S.settings.drillNumber||''),bitId:last?.bitId??null,rodCounts:[],backfilled:false,endedAt:null,bfHours:null,
   startDepth:last?dayDepth(last):null,curDepth:null,travel:+S.settings.travel||0,preop:+S.settings.preop||0,dir:0,cross:{},mine:{totalExcludesTimed:null},dirMode:false,runs:[],acts:[],bits:[],cons:[],reportNotes:'',notes:'',comments:null,created:Date.now()}; // v6.2: mine/dirMode = the load-time defaults, so a reload never changes a new shift
- S.days[d.id]=d;S.cur=d.id;return d;
+ stampBorn(d);S.days[d.id]=d;S.cur=d.id;return d;
 }
 function download(name,text,type){try{const b=new Blob([text],{type});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);toast('Saved '+name)}catch(e){toast('Download failed: '+e.message)}}
 const csvq=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
@@ -1148,6 +1174,7 @@ const A={
   if(S.run){toast('Finish or cancel the running run first');return}
   if(d&&((d.runs||[]).length||(d.acts||[]).length)){if(!await ask('Start a new shift?',[],{ok:'Yes, new shift',msg:'Current shift stays saved in Days.'}))return}
   newDayObj();clearFix();save();tab='shift';render();toast('New shift: travel '+S.settings.travel+' + pre-op '+S.settings.preop+' h added')},
+ async newRun(){buzz();return newRunFlow()}, // v6.8
  async editDepth(){const d=D();const v=await ask('Current depth',[{k:'d',l:'Depth (m)',t:'num',v:dayDepth(d)}]);if(!v||v.d==null)return;d.curDepth=v.d;if(!(d.runs||[]).length)d.startDepth=v.d;save();render()},
  async startRun(){buzz();let d=D();if(!d)d=newDayObj();let from=dayDepth(d);
   if(from==null){const v=await ask('Start depth',[{k:'d',l:'Depth you are starting at (m)',t:'num'}],{ok:'▶ Start'});if(!v||v.d==null)return;from=v.d;d.startDepth=from;d.curDepth=from}
@@ -1688,7 +1715,7 @@ const MONF=['January','February','March','April','May','June','July','August','S
 function vSched(){const today=workDate(),yr=schedYear||+today.slice(0,4),base=rotaBase(),anc=rotaAnchors();
  let h=hitchBar(today);
  h+=`<div class="card"><h2>Hitch calendar</h2>${base?`<div class="kv"><span>Pattern</span><b id="rotaPat">${base.on} on / ${base.off} off · ${base.type==='Night'?'Nights':'Days'} · from ${nice(base.start)} ${base.start.slice(0,4)}</b></div>`:'<p class="mut">Set the first day of a hitch and Days/Nights. The year fills in from there.</p>'}
- ${anc.map(a=>`<div class="kv"><span>New start ${nice(a.start)} ${a.start.slice(0,4)}</span><b>${a.on}/${a.off} · ${a.type==='Night'?'Nights':'Days'} <button class="btn ghost sm" style="width:auto;display:inline-block" data-a="unanchor" data-v="${a.from}">✖</button></b></div>`).join('')}
+ ${anc.map(a=>`<div class="kv" id="rotaFrom_${esc(a.from)}"><span>From ${esc(nice(a.from))}: ${a.type==='Day'?'Days':'Nights'} (hitch started ${esc(MON[parseD(a.start).getMonth()]+' '+parseD(a.start).getDate())})</span><b><button class="btn ghost sm" style="width:auto;display:inline-block" data-a="unanchor" data-v="${esc(a.from)}" id="unanchor_${esc(a.from)}">✖</button></b></div>`).join('')}
  <button class="btn" data-a="setHitch" id="schedSet">${base?'📌 Set new hitch start':'📌 Set hitch start (Days/Nights)'}</button>
  <p class="mut sm">Tap a day to switch it work/off or Nights/Days. A night shift that runs past midnight is one shift, dated the evening it starts.</p>
  <div class="legend"><span class="wn" style="background:#2a1f4a">Work night</span><span style="background:#4a3708">Work day</span><span style="background:#0f2a1a">Off</span><span style="border:2px dashed #fff">Changed</span><span style="outline:3px solid var(--red)">Today</span></div></div>
@@ -1926,6 +1953,160 @@ async function startDay(){buzz();const cur=D();
  ex=myDupe(P.date,P.shift);if(ex)return openMine(ex);
  const d=newDayObj();Object.assign(d,{date:P.date,shift:P.shift,driller:P.driller,helper:P.helper,helper2:P.helper2,startDepth:v.sd==null?null:v.sd});
  clearFix();shiftMore=false;save();tab='shift';window.scrollTo(0,0);render();toastBig(`▶ ${shiftWord(P.shift)} shift ${nice(P.date)} started · ${fm(d.startDepth)||'?'} m`);return d}
+/* ===== v6.8: NEW RUN / NEW HOLE – one sheet: Day or Night, hole ID, starting depth =====
+ Leo (Samsung S26): "I just switched to day shift and started a new run on a new hole at a new starting depth – the app makes that hard."
+ The shift, hole and start depth already live on the shift (day.shift / day.hole / day.startDepth, depth = curDepth ?? startDepth) and every
+ calculation (runs, metres, rod counts, totals, report, pay credit) reads them from there. So this sheet only writes those same three fields:
+   • open shift with nothing logged yet  → that shift is updated in place (edit)
+   • otherwise                           → a NEW shift is started with them (new): travel 1 h + pre-op 0.5 h as for any shift
+   • same Day/Night + same date but a DIFFERENT hole while work is already logged → a second shift record for that hole (split), without a
+     second travel / pre-op (already credited on the first record)
+   • same date + Day/Night + same hole with work logged → nothing to start (use "Correct current depth")
+   • a split or zero-travel record is never edited into a different date or shift – a normal new shift is started (travel 1 h + pre-op 0.5 h),
+     and a leftover empty record with no work, notes or edits is removed so it does not pay travel
+   • match every record for that date and shift (not only the first)
+ Saved shifts are never touched: their own date, shift, hole and depths stay as they are, nothing is recalculated.
+ The calendar: choosing Day/Night different from the calendar re-anchors the rotation from that date (same hitch cycle, new Days/Nights) –
+ earlier dates keep their old type. The new shift remembers how it was started in day.newRun = {t,mode,prev} (v7 schema). */
+const holeKey=h=>String(h||'').replace(/\s+/g,' ').trim().toLowerCase();
+const noWork=d=>!!d&&!(d.runs||[]).length&&!(d.acts||[]).length&&!(d.bits||[]).length&&!(d.rodCounts||[]).length&&!(d.cons||[]).length&&!(d.rpm||[]).length&&!d.backfilled&&!d.covered&&!d.crossShift&&!(+d.dir)&&!(+d.bfHours)
+ &&!String(d.notes||'').trim()&&!String(d.reportNotes||'').trim()&&!Object.entries(d.mine||{}).some(([k,v])=>k!=='totalExcludesTimed'&&v!=null&&v!==''&&v!==false)&&!Object.values(d.cross||{}).some(v=>v!=null&&v!==''&&v!==false);
+// the date a shift of this type that starts now belongs to: a Night before the cut-off (default 08:00) is still last evening's; a Day is always today
+function runDate(shift,now){now=now||new Date(Date.now());const t=todayStr(now);return shift==='Night'&&now.getHours()<cutoffHour()?addDays(t,-1):t}
+// the newest saved shift on this hole (blank hole = newest shift of all) and where it ended
+function lastEndOn(hole){const k=holeKey(hole);return sortedDays().find(d=>!d.crossShift&&dayDepth(d)!=null&&(!k||holeKey(d.hole)===k))||null}
+function newRunDefaults(){const cur=D(),base=cur||lastDay(),last=lastEndOn('');
+ return{shift:base&&base.shift==='Day'?'Day':base?'Night':schedType(workDate()),hole:base?String(base.hole||''):'',sd:base?dayDepth(base):null,last}}
+function newRunPlan(shift,hole,now){shift=shift==='Day'?'Day':'Night';const date=runDate(shift,now),cur=D(),recs=myDupes(date,shift),k=holeKey(hole);
+ const same=recs.filter(d=>holeKey(d.hole)===k),emptySame=same.find(emptyOpen);
+ if(same.length){if(emptySame&&!same.some(d=>d!==emptySame&&!noWork(d)))return{mode:cur&&emptySame===cur?'edit':'reuse',date,shift,d:emptySame,cur};
+  const hit=same.find(d=>!noWork(d)||d.endedAt)||same[0];
+  return{mode:'block',date,shift,d:hit,cur,why:`You already have a ${shiftWord(shift)} shift on ${nice(date)} on hole ${hit.hole||'(no hole)'} with work logged. To change the depth, use “✎ Correct current depth” on the Shift tab.`}}
+ const emptyRec=recs.find(emptyOpen);
+ if(emptyRec){const asSplit=recs.some(d=>d!==emptyRec&&(!noWork(d)||(+d.travel||0)>0||(+d.preop||0)>0));return{mode:cur&&emptyRec===cur?'edit':'reuse',date,shift,d:emptyRec,cur,asSplit}}
+ if(recs.length){const p={mode:'split',date,shift,d:recs[0],cur};markLeftover(p,cur,date,shift);return p}
+ if(cur&&emptyOpen(cur)){const curSh=cur.shift==='Day'?'Day':'Night';
+  if(cur.date===date&&curSh===shift)return{mode:'edit',date,shift,d:cur,cur};
+  if(isZeroTravel(cur)||(cur.newRun&&cur.newRun.mode==='split')||paySiblings(cur.date,curSh,cur).length){const p={mode:'new',date,shift,cur};markLeftover(p,cur,date,shift);return p}
+  return{mode:'edit',date,shift,d:cur,cur,moving:true}} // lone empty record (has travel, nothing left on that date+shift) can move and keep its 1 h + 0.5 h
+ const p={mode:'new',date,shift,cur};markLeftover(p,cur,date,shift);return p}
+const myDupes=(date,shift)=>allDays().filter(d=>d.date===date&&(d.shift==='Day'?'Day':'Night')===shift);
+const emptyOpen=d=>!!d&&shiftOpen(d)&&noWork(d);
+const isZeroTravel=d=>!!d&&(+d.travel||0)===0&&(+d.preop||0)===0;
+const hasLoggedWork=d=>!d||(d.runs||[]).length||(d.acts||[]).length||(d.bits||[]).length||(d.rodCounts||[]).length||(d.cons||[]).length||(d.rpm||[]).length||d.backfilled||d.covered||d.crossShift||(+d.dir)||(+d.bfHours)||Object.entries(d.mine||{}).some(([k,v])=>k!=='totalExcludesTimed'&&v!=null&&v!==''&&v!==false)||Object.values(d.cross||{}).some(v=>v!=null&&v!==''&&v!==false);
+const hasEdits=d=>!!(String(d.notes||'').trim()||String(d.reportNotes||'').trim()||(d.comments!=null&&String(d.comments).trim()));
+const DAY_KEYS=new Set(['id','date','shift','job','hole','size','driller','helper','helper2','drillType','drillNumber','bitId','rodCounts','backfilled','endedAt','bfHours','bfV','bfTP','startDepth','curDepth','travel','preop','dir','cross','mine','dirMode','dirUseTimed','runs','acts','bits','cons','reportNotes','notes','comments','created','newRun','rpm','covered','crossShift','born']);
+const hasUnknownFields=d=>!!d&&Object.keys(d).some(k=>!DAY_KEYS.has(k));
+const bornOf=d=>({travel:+d.travel||0,preop:+d.preop||0,helper:String(d.helper||''),helper2:String(d.helper2||''),job:String(d.job||''),size:String(d.size||''),drillType:String(d.drillType||''),drillNumber:String(d.drillNumber||''),bitId:d.bitId==null?null:String(d.bitId),driller:String(d.driller||''),hole:String(d.hole||''),startDepth:d.startDepth??null,curDepth:d.curDepth??null,comments:d.comments==null||d.comments===''?'':String(d.comments),notes:String(d.notes||''),reportNotes:String(d.reportNotes||''),dir:+d.dir||0,dirMode:!!d.dirMode,dirUseTimed:!!d.dirUseTimed,covered:!!d.covered});
+const stampBorn=d=>{if(d)d.born=bornOf(d);return d};
+const sameBorn=(d,b)=>{if(!b||typeof b!=='object')return false;const n=bornOf(d),nk=Object.keys(n),bk=Object.keys(b);const eq=(a,c)=>a===c||(a==null&&c==null)||((a===''||a==null)&&(c===''||c==null));return bk.every(k=>eq(n[k],b[k]))&&nk.every(k=>k in b||eq(n[k],null)||n[k]===false||n[k]===0)};
+const leftoverLast=d=>{const others=sortedDays().filter(x=>x&&x!==d&&x.id!==d.id);const sibs=others.filter(x=>x.date===d.date);return sibs.find(x=>!noWork(x))||sibs[0]||others.find(x=>x.date<d.date)||null};
+function leftoverDefaults(d){const last=leftoverLast(d),lc=Array.isArray(S.settings.lastCrew)?S.settings.lastCrew:[];
+ return{helper:lc[0]||last?.helper||'',helper2:lc[1]||'',job:last?.job||'',size:last?.size||S.settings.size||'',drillType:String(last?.drillType||S.settings.drillType||'A5'),drillNumber:String(last?.drillNumber||S.settings.drillNumber||''),bitId:last?.bitId??null,driller:S.settings.driller||'',hole:last?String(last.hole||''):'',startDepth:last?dayDepth(last):null,travel:+S.settings.travel||0,preop:+S.settings.preop||0}}
+const eqStr=(a,b)=>String(a||'')===String(b||'');
+const eqBit=(a,b)=>{const A=a==null||a===''?null:String(a),B=b==null||b===''?null:String(b);return A===B};
+const eqNum=(a,b)=>{if(a==null&&b==null)return true;if(a==null||b==null)return false;return +a===+b};
+function isPristineLeftover(d){if(hasUnknownFields(d)||hasEdits(d)||d.curDepth!=null||d.dirMode||d.dirUseTimed)return false;
+ if(d.born)return sameBorn(d,d.born);
+ const def=leftoverDefaults(d),split=!!(d.newRun&&d.newRun.mode==='split');
+ const tr=+d.travel||0,pr=+d.preop||0;
+ if(!(split?(tr===0&&pr===0):(tr===def.travel&&pr===def.preop)))return false;
+ if(!eqStr(d.helper,def.helper)||!eqStr(d.helper2,def.helper2)||!eqStr(d.job,def.job)||!eqStr(d.size,def.size)||!eqStr(d.drillType,def.drillType)||!eqStr(d.drillNumber,def.drillNumber)||!eqBit(d.bitId,def.bitId)||!eqStr(d.driller,def.driller))return false;
+ if(!(d.newRun&&d.newRun.mode)){if(String(d.hole||'').trim()&&holeKey(d.hole)!==holeKey(def.hole))return false;if(d.startDepth!=null&&!eqNum(d.startDepth,def.startDepth))return false}
+ return true}
+const canDropEmpty=d=>!!d&&shiftOpen(d)&&!hasLoggedWork(d)&&isPristineLeftover(d)&&!(S.run&&S.run.dayId===d.id);
+const paySiblings=(date,shift,except)=>allDays().filter(x=>x&&x.date===date&&(x.shift==='Day'?'Day':'Night')===shift&&x!==except&&x.id!==(except&&except.id));
+const hasPay=(days,k)=>days.some(x=>(+x[k]||0)>0);
+function zeroIfSiblingPay(d,date,shift){const sibs=paySiblings(date,shift,d);if(hasPay(sibs,'travel'))d.travel=0;if(hasPay(sibs,'preop'))d.preop=0}
+function movePayFrom(drop){const sh=drop.shift==='Day'?'Day':'Night',sibs=paySiblings(drop.date,sh,drop);if(!sibs.length)return;const t=sibs.find(x=>!noWork(x))||sibs[0];if((+drop.travel||0)>0&&!hasPay(sibs,'travel'))t.travel=+drop.travel;if((+drop.preop||0)>0&&!hasPay(sibs,'preop'))t.preop=+drop.preop}
+function datePaySums(date,except){let t=0,p=0,n=0;allDays().forEach(x=>{if(x&&x.date===date&&x!==except&&x.id!==(except&&except.id)){t+=+x.travel||0;p+=+x.preop||0;n++}});return{t,p,n}}
+function canTakeLeftover(d){if(!canDropEmpty(d))return false;const before=datePaySums(d.date),after=datePaySums(d.date,d);if(!after.n)return true;return after.t+1e-9>=before.t&&after.p+1e-9>=before.p}
+function markLeftover(p,cur,date,shift){if(!cur||!shiftOpen(cur)||hasLoggedWork(cur))return;if(cur.date===date&&(cur.shift==='Day'?'Day':'Night')===shift)return;if(canTakeLeftover(cur))p.drop=cur;else p.warnDrop=cur}
+function calendarNote(date,shift){const t=schedType(date);return t===shift?'':`Calendar: ${nice(date)} on is ${shift==='Day'?'Days':'Nights'} (was ${t==='Day'?'Days':'Nights'}). Earlier days stay as they were.`}
+// re-anchor the hitch rotation from `date` with the chosen Days/Nights (same cycle). No rotation set → do not flip hitchShift (that would change the type shown for past dates).
+function syncCalendarType(date,shift){const st=S.settings;st.shift=shift;if(schedType(date)===shift)return false;
+ const tov=Object.assign({},st.rotaTypeOv||{});if(tov[date]){delete tov[date];st.rotaTypeOv=tov}
+ if(schedType(date)===shift)return true;
+ const a=rotaAnchorFor(date);if(!a)return false;
+ st.rotaAnchors=(st.rotaAnchors||[]).filter(x=>x&&x.from!==date).concat([{from:date,start:a.start,on:a.on,off:a.off,type:shift}]);return true}
+function newRunWhat(p,hole,sd){if(!p)return'';const w=shiftWord(p.shift),at=`${hole||'(hole?)'} at ${sd==null?'?':fm(sd)} m`,recW=p.d?shiftWord(p.d.shift):w;
+ let keep='';
+ if(p.drop)keep=(+p.drop.travel||0)===0&&(+p.drop.preop||0)===0?` The empty ${nice(p.drop.date)} ${shiftWord(p.drop.shift)} leftover (no work logged) is removed.`:` The empty ${nice(p.drop.date)} ${shiftWord(p.drop.shift)} record (no work logged) is removed so it does not add travel.`;
+ else if(p.warnDrop)keep=` Your ${nice(p.warnDrop.date)} ${shiftWord(p.warnDrop.shift)} shift is left as it is. End or delete it from All shifts if you don't need it.`;
+ else if(p.cur&&p.mode!=='edit'&&p.mode!=='reuse'&&shiftOpen(p.cur)&&!noWork(p.cur))keep=` Your ${nice(p.cur.date)} ${shiftWord(p.cur.shift)} shift (${p.cur.hole||'no hole'}) is still open. It stays saved as it is – end it from the Shift tab when you're done.`;
+ else if(p.cur&&p.mode!=='edit'&&p.mode!=='reuse'&&p.cur!==p.d)keep=` Your ${nice(p.cur.date)} ${shiftWord(p.cur.shift)} shift (${p.cur.hole||'no hole'}) stays saved as it is.`;
+ const cal=calendarNote(p.date,p.shift);
+ const t=p.mode==='edit'||p.mode==='reuse'?`Your open ${recW} shift has nothing logged yet, so it is updated: ${nice(p.date)} · ${at}.`
+  :p.mode==='split'?`A second ${w} record for ${nice(p.date)} is started for ${at}. Travel + pre-op are not added again.${keep}`
+  :p.mode==='block'?p.why:`A new ${w} shift for ${nice(p.date)} is started on ${at}. Travel ${S.settings.travel} h + pre-op ${S.settings.preop} h are added.${keep}`;
+ return t+(cal&&p.mode!=='block'?' '+cal:'')}
+function newRunCheck(v){const hole=String(v.hole||'').replace(/\s+/g,' ').trim();if(!hole)return{err:'Enter the hole ID'};
+ if(hole.length>40)return{err:'Hole ID is too long (40 characters max)'};
+ if(v.sd==null||!isFinite(v.sd))return{err:'Enter the starting depth in metres (0 if at surface)'};
+ if(v.sd<0||v.sd>10000)return{err:'Starting depth must be 0 – 10000 m'};
+ return{hole,sd:r2(v.sd)}}
+// the one writer: used by the sheet (and the tests). Returns the shift, or {err}.
+function applyNewRun(v){if(S&&S._corrupt)return{err:loadError||'Your data could not be read – nothing can be changed'};
+ const c=newRunCheck(v);if(c.err)return c;
+ if(S.run)return{err:'Finish or cancel the running run first'};
+ if(runningActs().length)return{err:'A timer is still running – stop it first'};
+ const p=newRunPlan(v.shift,c.hole);if(p.mode==='block')return{err:p.why};
+ let snap=null;try{snap=JSON.parse(JSON.stringify(S))}catch(e){snap=null}
+ const shift=p.shift,date=p.date,now=Date.now();let d;
+ const prev=d0=>({date:d0.date,shift:d0.shift,hole:d0.hole||'',startDepth:d0.startDepth??null,curDepth:d0.curDepth??null,created:d0.created??null});
+ if(p.mode==='edit'||p.mode==='reuse'){d=p.d;const pv=prev(d),moved=d.date!==date||(d.shift==='Day'?'Day':'Night')!==shift;
+  Object.assign(d,{date,shift,hole:c.hole,startDepth:c.sd,curDepth:null});if(moved)d.created=now;if(p.asSplit&&moved)zeroIfSiblingPay(d,date,shift);d.newRun={t:now,mode:p.mode==='reuse'?'edit':p.mode,prev:pv};stampBorn(d);S.cur=d.id}
+ else{const from=p.cur||lastDay();d=newDayObj();Object.assign(d,{date,shift,hole:c.hole,startDepth:c.sd,curDepth:null});
+  if(p.mode==='split'){d.travel=0;d.preop=0}
+  d.newRun={t:now,mode:p.mode,prev:from?prev(from):null};stampBorn(d)}
+ if(p.drop&&p.drop.id&&p.drop.id!==d.id){movePayFrom(p.drop);delete S.days[p.drop.id]}
+ const calChanged=syncCalendarType(date,shift);
+ clearFix();shiftMore=false;tab='shift';
+ const ok=save();
+ if(!ok){if(snap){Object.keys(S).forEach(k=>delete S[k]);Object.assign(S,snap)}return{d,mode:p.mode,ok:false}}
+ return{d,mode:p.mode,calChanged,ok:true,dropped:p.drop||null,warnDrop:p.warnDrop||null}}
+async function newRunFlow(){
+ if(S&&S._corrupt){toast(loadError||'Your data could not be read – nothing can be changed',true);return}
+ if(S.run){toast('Finish or cancel the running run first',true);return}
+ if(runningActs().length){toast('A timer is still running – stop it first',true);return}
+ const df=newRunDefaults(),m=$('#modal');
+ const v=await new Promise(res=>{
+  m.innerHTML=`<div class="sheet" id="nrSheet"><h2>🕳 New run / new hole</h2><form id="mf" novalidate>
+   <div class="nrbody">
+   <div class="nrtog" role="radiogroup" aria-label="Day or Night shift"><label class="nrt"><input type="radio" name="shift" value="Day" id="nrDay"><span>☀ DAY</span></label><label class="nrt"><input type="radio" name="shift" value="Night" id="nrNight"><span>🌙 NIGHT</span></label></div>
+   <label>Hole ID<input name="hole" id="nrHole" type="text" autocomplete="off" autocapitalize="characters" placeholder="RK-26-306-C1" value="${esc(df.hole)}"></label>
+   <label>Starting depth (m)<input name="sd" id="nrDepth" type="number" inputmode="decimal" step="any" value="${esc(fm(df.sd))}"></label>
+   <button type="button" class="btn ghost glove" id="nrUse" hidden></button>
+   <div class="mut sm" id="nrHint" style="margin:0 0 10px"></div>
+   <div class="nrwhat" id="nrWhat"></div><div class="err" id="nrErr" hidden></div>
+   </div>
+   <div class="nrfoot row"><button type="button" class="btn ghost glove" id="mcancel">Cancel</button><button type="submit" class="btn grn glove" id="mok">✔ SAVE</button></div></form></div>`;
+  m.onclick=null;m.oninput=null;m.onchange=null;m.hidden=false;
+  const f=$('#mf');f.elements.shift.value=df.shift;
+  const get=()=>({shift:f.elements.shift.value==='Day'?'Day':'Night',hole:f.elements.hole.value,sd:num(f.elements.sd.value)});
+  const upd=()=>{const g=get(),k=holeKey(g.hole),le=lastEndOn(g.hole),use=$('#nrUse'),h=$('#nrHint');
+   if(le){const e=dayDepth(le);
+    h.textContent=k?`Last end depth on ${le.hole||'this hole'}: ${fm(e)} m (${nice(le.date)} ${shiftWord(le.shift)}).`:`Last end depth: ${fm(e)} m on ${le.hole||'your last hole'}.`;
+    use.hidden=g.sd!=null&&Math.abs(g.sd-e)<1e-9;use.textContent=`Use ${fm(e)} m`;use.dataset.v=String(e)}
+   else{use.hidden=true;h.textContent=k?'A new hole – type the depth you are starting at (0 at surface).':''}
+   const p=newRunPlan(g.shift,String(g.hole||'').trim()),w=$('#nrWhat');w.textContent=newRunWhat(p,String(g.hole||'').replace(/\s+/g,' ').trim(),g.sd);w.classList.toggle('blk',p.mode==='block');$('#nrErr').hidden=true};
+  f.oninput=upd;f.onchange=upd;
+  $('#nrUse').onclick=e=>{f.elements.sd.value=e.currentTarget.dataset.v;upd()};
+  const done=x=>{m.hidden=true;m.innerHTML='';res(x);setTimeout(render,0)};
+  f.onsubmit=e=>{e.preventDefault();const g=get(),c=newRunCheck(g),er=$('#nrErr');
+   if(c.err){er.textContent='✖ '+c.err;er.hidden=false;return}
+   const p=newRunPlan(g.shift,c.hole);if(p.mode==='block'){er.textContent='✖ '+p.why;er.hidden=false;return}
+   done(g)};
+  $('#mcancel').onclick=()=>done(null);
+  upd();
+ });
+ if(!v)return;
+ const r=applyNewRun(v);if(r.err){toast(r.err,true);return}
+ if(!r.ok){render();return} // save() already showed the could-not-save message; nothing is left half-applied
+ window.scrollTo(0,0);render();
+ let msg=`✔ New run · ${shiftWord(r.d.shift)} · ${r.d.hole} · starts at ${fm(r.d.startDepth)} m`;
+ if(r.warnDrop)msg+=` — your ${nice(r.warnDrop.date)} ${shiftWord(r.warnDrop.shift)} shift was left as it is (it has notes or other edits)`;
+ toastBig(msg);return r.d}
 const liveTimerNames=()=>[...(S.run?['Core run']:[]),...runningActs().map(x=>ACTS[x.a.type]?.n||x.a.type)];
 async function endDay(){buzz();const d=D();if(!d){toast('No shift open');return}
  const live=liveTimerNames();
@@ -2078,7 +2259,7 @@ function statsData(rg){rg=rg||statRange();const inR=ds=>isDate(ds)&&ds>=rg.from&
  const me={m:a.counted,n:a.days,avg:a.days?r2(a.counted/a.days):0,best,hours:r2(a.total)};
  const cr=statSum(cross),byName={};cross.forEach(x=>{const k=x.driller||'Cross shift';(byName[k]=byName[k]||[]).push(x)});
  const names=Object.entries(byName).map(([k,v])=>Object.assign({name:k},statSum(v))).sort((x,y)=>y.m-x.m);
- const grp=(keyOf,labelOf)=>{const g={};const add=(x,w)=>{const k=keyOf(x.date);if(k==null)return;const o=g[k]=g[k]||{key:k,label:labelOf(k),me:{m:0,n:0},cross:{m:0,n:0}};o[w].m=r2(o[w].m+x.m);o[w].n++};leo.forEach(x=>add(x,'me'));cross.forEach(x=>add(x,'cross'));return Object.values(g).sort((x,y)=>String(x.key).localeCompare(String(y.key)))};
+ const grp=(keyOf,labelOf)=>{const g={};const add=(x,w)=>{const k=keyOf(x.date);if(k==null)return;const o=g[k]=g[k]||{key:k,label:labelOf(k),me:{m:0,n:0,_s:new Set()},cross:{m:0,n:0,_s:new Set()}};o[w].m=r2(o[w].m+x.m);const sk=w==='cross'?shiftPair(x)+'|'+String(x.driller||''):shiftPair(x);if(!o[w]._s.has(sk)){o[w]._s.add(sk);o[w].n++}};leo.forEach(x=>add(x,'me'));cross.forEach(x=>add(x,'cross'));return Object.values(g).map(o=>{delete o.me._s;delete o.cross._s;return o}).sort((x,y)=>String(x.key).localeCompare(String(y.key)))};
  const periods=grp(ds=>periodOf(ds).start,k=>{const p=periodOf(k);return `${nice(p.start)} – ${nice(p.end)}`});
  const hitches=grp(ds=>{const h=hitchInfo(ds);return h?h.start:'none'},k=>k==='none'?'No hitch set':`Hitch from ${nice(k)}`);
  const helpers=[...new Set(leoDays.flatMap(d=>[d.helper,...String(d.helper2||'').split(/,|&/)]).map(x=>String(x||'').trim()).filter(Boolean))];
@@ -2455,7 +2636,7 @@ if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
 
 load();render();wake();
 window.App={S:()=>S,A,tpFill,shiftMap,shiftsCovered,isMyName,nextDayPlan,maintDedupe,maintIds,exportData,weekStart,maintWeek,maintDone,bfCalc,bfDay,save:()=>save(),takeSafe0,waterCard,extraRows,statsData,statsText,statRange,setStat:(f,a,b)=>{statF=f;if(a!=null)statCustom.from=a;if(b!=null)statCustom.to=b},bitAlerts,bitAvg,bitTotalM,liveRunM,bfMetres,bfIsMe,helperOut,drillLabel,myName:()=>myName(),bfStage:()=>bfStage,hitchText,schedType,rotaAnchorFor,paceCalc,rcCalc,wrapData,bfCheck,bf:()=>bfRows,setBf:r=>{bfRows=r},crewStr,dataCounts,driveConfigured,drv,dayCalc,agg,stats,reportText,buildComments,periodAt,hitchInfo,workDate,cutoffHour,runStats,mineCalc,crossCalc,mineOverlap,actH,actElapsedMs,isActPaused,pausedMs,beginActPause,endActPause,pauseRun,resumeRun,loadError:()=>loadError,render,setTab:t=>{tab=t;viewDay=null;render()}};
-Object.assign(window.App,{tilePlan,tileApply,swRate,swMs,swFmt,swGet,rpmCalc,rpiCalc,rpiBand,rpmAvg,rpmOf,rpmLoadFile,RP:()=>RP,rpmVid:()=>rpmVid}); // == v6.7 RPM
+Object.assign(window.App,{newRunPlan,applyNewRun,newRunDefaults,lastEndOn,runDate,noWork,tilePlan,tileApply,swRate,swMs,swFmt,swGet,rpmCalc,rpiCalc,rpiBand,rpmAvg,rpmOf,rpmLoadFile,RP:()=>RP,rpmVid:()=>rpmVid}); // == v6.7 RPM
 </script>
 </body>
 </html>
