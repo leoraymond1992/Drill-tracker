@@ -154,6 +154,25 @@ input.rpmscrub{padding:0;border:0;background:none;min-height:58px;margin:0 0 10p
 .chip.tchip{padding:6px 12px;font-size:15px}
 #mf input[name=tileV]{font-size:40px;min-height:80px;text-align:center;font-weight:900}
 /* == v6.7 RPM end */
+/* == v6.9 Flow test begin */
+.flowg{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;margin:0 0 10px}
+.flowg .btn{margin:0}
+.flowg .gv{font-size:44px;font-weight:900;text-align:center;font-variant-numeric:tabular-nums;color:var(--amb);min-width:90px;line-height:1}
+.flowunit{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 10px}
+.flowbkt{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;margin-top:4px}
+.flowbkt input{margin:0}
+.flowbkt .u{display:flex;align-items:center;justify-content:center;min-height:58px;padding:0 12px;font-weight:800;color:var(--mut);white-space:nowrap}
+#flowCard>h2{margin-bottom:6px}
+#flowCard>.lead{margin:0 0 8px}
+#flowRes .big{font-size:48px;margin:6px 0 0}
+#flowReset{display:block;width:auto;max-width:240px;min-height:48px;margin:28px auto 8px;font-size:16px;padding:8px 16px}
+#toast #flowUndoBtn{margin-left:10px;background:#111;color:var(--amb,#f5c14a);border:0;border-radius:8px;padding:6px 14px;font-weight:800;font-size:16px;min-height:40px}
+.flowtbl{width:100%;border-collapse:collapse;font-size:16px}
+.flowtbl th,.flowtbl td{text-align:left;padding:10px 6px;border-top:1px solid var(--line)}
+.flowtbl th{color:var(--mut);font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.flowtbl td.n,.flowtbl th.n{text-align:right;font-variant-numeric:tabular-nums}
+.flowtbl .est{color:var(--amb)}
+/* == v6.9 Flow test end */
 </style>
 </head>
 <body>
@@ -257,7 +276,7 @@ function load(){
  if(unusable){
   try{localStorage.setItem('ffdt.v1.bak',raw)}catch(e){storeWarn=STORE_FULL}
   loadError="Saved data couldn't be read, restore a backup";
-  S={v:7,days:{},cur:null,run:null,_corrupt:true};
+  S={v:8,days:{},cur:null,run:null,_corrupt:true};
   S.settings=Object.assign(JSON.parse(JSON.stringify(DEF)),{map:Object.assign({},DEFMAP)});
   return;
  }
@@ -333,8 +352,10 @@ function load(){
   Object.values(S.crossDays).forEach(d=>{if(d&&typeof d==='object'&&'newRun' in d&&!newRunOk(d.newRun))delete d.newRun});
   if((S.v||1)<7)S.v=7;
   if('fixUndo' in S)delete S.fixUndo; // v6.1 QA62-7: the fix undo lives in ffdt.fixundo now; an r2 test build kept it here – dropped (in memory only, never rewrites old data)
-
-  // v6→v7 is in memory on load, like the v6.x defaults: stored v6 data stays byte-identical until the next normal save writes v:7. Older data (<v6) is still written at once.
+  try{flowDefault()}catch(e){} // == v6.9 Flow: missing / bad flowTests → [] (in memory)
+  if((S.v||1)<8)S.v=8;
+  // v8 (Flow test / bucket GPM): old states get an empty flowTests list in memory; everything else stays untouched.
+  // v6/v7→v8 is in memory on load: stored v6/v7 data stays byte-identical until the next normal save writes v:8. Older data (<v6) is still written at once (now v8 + flowTests:[]).
   if((S.v||1)>verIn&&verIn<6){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){storeWarn='⚠ Phone storage is full – the upgraded data is not saved yet (your old data is untouched). Export a backup now (Settings → Export backup).'}}
   // v6.3: oil change log – default when missing (in memory only; it is stored with the next save, so old data stays byte-identical on load)
   if(!S.maint||typeof S.maint!=='object'||Array.isArray(S.maint))S.maint={log:[],dismissed:null};else{if(!Array.isArray(S.maint.log))S.maint.log=[];if(!('dismissed' in S.maint))S.maint.dismissed=null}
@@ -344,7 +365,7 @@ function load(){
  }catch(e){
   try{if(raw)localStorage.setItem('ffdt.v1.bak',raw)}catch(x){storeWarn=STORE_FULL}
   loadError="Saved data couldn't be read, restore a backup";
-  if(!S||typeof S!=='object'){S={v:7,days:{},cur:null,run:null,_corrupt:true};S.settings=Object.assign(JSON.parse(JSON.stringify(DEF)),{map:Object.assign({},DEFMAP)})}
+  if(!S||typeof S!=='object'){S={v:8,days:{},cur:null,run:null,_corrupt:true};S.settings=Object.assign(JSON.parse(JSON.stringify(DEF)),{map:Object.assign({},DEFMAP)})}
   else S._corrupt=true;
  }
 }
@@ -361,11 +382,12 @@ function shiftMap(src){try{const o=typeof src==='string'?JSON.parse(src):JSON.pa
  // v6.6 QA70-1: a copy is read the way load() reads it – the same travel/pre-op fill and oil-change ids – so a copy that differs only by those still counts as covered
  try{tpFillOn(o)}catch(e){}try{if(o.maint&&typeof o.maint==='object'&&Array.isArray(o.maint.log))maintIds(o.maint.log)}catch(e){}
 
- [...Object.values(o.days),...Object.values(o.crossDays&&typeof o.crossDays==='object'?o.crossDays:{})].forEach(d=>{if(!d||typeof d!=='object')return;const k=[d.date||'',d.shift||'',String(d.driller||'').trim().toLowerCase()].join('|');if(!m.has(k))m.set(k,new Set());m.get(k).add(canonJ(rpmStrip(d)))/* == v6.7 RPM: no readings = same shift */});m.set_=canonJ(o.settings||null);m.run_=canonJ(o.run||null);m.maint_=new Set((o.maint&&Array.isArray(o.maint.log)?o.maint.log:[]).map(canonJ));return m}catch(e){return null}}
+ [...Object.values(o.days),...Object.values(o.crossDays&&typeof o.crossDays==='object'?o.crossDays:{})].forEach(d=>{if(!d||typeof d!=='object')return;const k=[d.date||'',d.shift||'',String(d.driller||'').trim().toLowerCase()].join('|');if(!m.has(k))m.set(k,new Set());m.get(k).add(canonJ(rpmStrip(d)))/* == v6.7 RPM: no readings = same shift */});m.set_=canonJ(o.settings||null);m.run_=canonJ(o.run||null);m.maint_=new Set((o.maint&&Array.isArray(o.maint.log)?o.maint.log:[]).map(canonJ));m.flow_=new Set((Array.isArray(o.flowTests)?o.flowTests:[]).map(canonJ));return m}catch(e){return null}}
 // QA r2 nit 1: a copy is "covered" only if its shifts AND its settings AND its live run are also in ffdt.v1 or another kept copy
 function shiftsCovered(m,others){if(!m)return false;for(const[k,set]of m)for(const c of set)if(!others.some(o=>o&&o.has(k)&&o.get(k).has(c)))return false;
  if(!others.some(o=>o&&o.set_===m.set_))return false;if(m.run_!=='null'&&!others.some(o=>o&&o.run_===m.run_))return false;
  for(const e of m.maint_||[])if(!others.some(o=>o&&o.maint_&&o.maint_.has(e)))return false; // v6.3: a copy with oil changes found nowhere else is kept
+ for(const e of m.flow_||[])if(!others.some(o=>o&&o.flow_&&o.flow_.has(e)))return false; // v6.9: a copy with flow tests found nowhere else is kept
  return true}
 function metaAt(k){try{const m=JSON.parse(localStorage.getItem(k)||'null');return m&&+m.savedAt||0}catch(e){return 0}}
 function pickDrop(kept,v1m){const fx=kept.find(c=>c.ks[0]===FIX_KEY);if(fx)return fx; // QA62-7: the fix undo is the least important – always first
@@ -732,8 +754,8 @@ async function maintDel(id){const M=maintEnsure(),e=M.log.find(x=>x&&String(x.id
 const TABS=[['shift','🗓','Shift'],['timer','⏱','Timer'],['log','🔧','Log'],['report','📋','Report'],['days','📚','Days'],['totals','Σ','Totals'],['sched','📅','Hitch']];
 function render(){
  if(!$('#modal').hidden)return;
- $('#nav').innerHTML=TABS.map(([k,i,l])=>`<button data-a="tab" data-v="${k}" class="${tab===k||(tab==='backfill'&&k==='days')||(tab==='grid'&&k==='shift')||(tab==='stats'&&k==='totals')||((tab==='rpm'||tab==='sw')&&k==='log')/* == v6.7 RPM */?'on':''}"><span>${i}</span>${l}</button>`).join('');
- const V={grid:vGrid,shift:vShift,timer:vTimer,log:vLog,report:vReport,days:vDays,totals:vTotals,settings:vSettings,sched:vSched,backfill:vBackfill,stats:vStats,rpm:vRpm,sw:vSw/* == v6.7 RPM */}[tab]||vShift;
+ $('#nav').innerHTML=TABS.map(([k,i,l])=>`<button data-a="tab" data-v="${k}" class="${tab===k||(tab==='backfill'&&k==='days')||(tab==='grid'&&k==='shift')||(tab==='stats'&&k==='totals')||((tab==='rpm'||tab==='sw'||tab==='flow')&&k==='log')/* == v6.7 RPM / v6.9 Flow */?'on':''}"><span>${i}</span>${l}</button>`).join('');
+ const V={grid:vGrid,shift:vShift,timer:vTimer,log:vLog,report:vReport,days:vDays,totals:vTotals,settings:vSettings,sched:vSched,backfill:vBackfill,stats:vStats,rpm:vRpm,sw:vSw,flow:vFlow/* == v6.7 RPM / v6.9 Flow */}[tab]||vShift;
  $('#main').innerHTML=(loadError?corruptBanner():'')+(storeWarn?`<div class="warn" id="storeWarn"><b>${esc(storeWarn)}</b><div class="row" style="margin-top:8px"><button class="btn" data-a="exportJSON">⬇ Export backup</button><button class="btn ghost" data-a="storeWarnOk" id="storeWarnOk">✔ Got it</button></div></div>`:'')+drivePendingBanner()+maintBanner()+V();
  renderHeader();
  rpmAfterRender(); // == v6.7 RPM: re-attach the in-memory video after a redraw
@@ -785,7 +807,7 @@ function wrapHtml(d){const w=wrapData(d);
  <h3 style="color:var(--blu)">Pay hours</h3>${w.cats.map(([k,h])=>`<div class="kv"><span>${esc(k)}</span><b>${th(h)}</b></div>`).join('')}
  <div class="kv"><span><b>TOTAL HOURS</b></span><b class="amb" id="wrapTotal">${th(w.total)||0}</b></div>
  ${w.noFtAsk?`<div class="warn" id="wrapNoFt">⚠ Extra Total is unconfirmed – answer it on the Shift tab.</div>`:''}</div>`}
-function needDay(){return `<div class="card c" id="needDay"><h2>No shift open</h2><p class="mut">Tap START NEW DAY to begin. It fills in the date, crew, hole and depth for you.</p>${startDayBtn()}${newRunBtn()}${daysBtn()}<button class="btn ghost" data-a="newShift" id="newShiftBtn">＋ Blank shift for today (no carry-over)</button></div>`}
+function needDay(){return `<div class="card c" id="needDay"><h2>No shift open</h2><p class="mut">Tap START NEW DAY to begin. It fills in the date, crew, hole and depth for you.</p>${startDayBtn()}${newRunBtn()}${daysBtn()}${flowBtn()}<button class="btn ghost" data-a="newShift" id="newShiftBtn">＋ Blank shift for today (no carry-over)</button></div>`}
 /* v6.4 usability pass (Leo: "it should be very easy to use this app"): the big action sits at the top – END SHIFT while a shift is open,
  START NEW DAY when none is open or right after End shift. The everyday fields stay on screen; the rarely used ones (job, drill, bit,
  size, covered, travel / pre-op, extra metres, the cross-shift card, notes, blank shift) are under "More" – nothing was removed. */
@@ -794,10 +816,11 @@ const shiftOpen=d=>!!(d&&!d.endedAt);
 function startDayBtn(){return `<button class="btn huge grn" data-a="startDay" id="startDayBtn">▶ START NEW DAY</button>`}
 const newRunBtn=()=>`<button class="btn huge blu" data-a="newRun" id="newRunBtn" style="margin-top:10px">🕳 NEW RUN / NEW HOLE<br><span style="font-size:15px;font-weight:700">Day or Night · hole ID · starting depth</span></button>`; // v6.8
 const daysBtn=()=>`<button class="btn huge blu" data-a="tab" data-v="grid" id="daysBtn" style="margin-top:10px">📅 DAYS – who drilled what</button>`; // v6.5
+const flowBtn=()=>`<button class="btn glove blu" data-a="tab" data-v="flow" id="flowBtn" style="margin-top:10px">💧 FLOW TEST – gal per minute</button>`; // v6.9
 function shiftTop(d){
  if(shiftOpen(d))return `<div class="card" id="shiftTop"><div class="kv"><span id="shiftTopTxt">${esc(nice(d.date))} · ${esc(d.shift==='Day'?'Days':'Nights')} · ${esc(d.hole||'No hole')}</span><b class="amb">${fm(dayDepth(d))||'—'} m</b></div>
- <button class="btn huge red" data-a="endDay" id="endDayBtn">🏁 END SHIFT</button>${newRunBtn()}${daysBtn()}</div>`;
- return `<div class="card" id="shiftTop">${d?`<p class="sm" id="shiftEndedTxt">✔ ${esc(nice(d.date))} ${esc(d.shift||'')} shift ended${d.endedAt?' at '+esc(hm(d.endedAt)):''} · ${fm(dayDepth(d))||'—'} m</p>`:''}${startDayBtn()}${newRunBtn()}${daysBtn()}</div>`}
+ <button class="btn huge red" data-a="endDay" id="endDayBtn">🏁 END SHIFT</button>${newRunBtn()}${daysBtn()}${flowBtn()}</div>`;
+ return `<div class="card" id="shiftTop">${d?`<p class="sm" id="shiftEndedTxt">✔ ${esc(nice(d.date))} ${esc(d.shift||'')} shift ended${d.endedAt?' at '+esc(hm(d.endedAt)):''} · ${fm(dayDepth(d))||'—'} m</p>`:''}${startDayBtn()}${newRunBtn()}${daysBtn()}${flowBtn()}</div>`}
 function vShift(){
  const d=D();if(!d)return needDay()+maintCard()+recentCard();
  const c=d.cross||{},mc=mineCalc(d),more=shiftMore||!!mc.noFtAsk; // an unanswered Extra Total opens More so the question can be seen
@@ -937,7 +960,8 @@ function vLog(){
  <div class="card"><h2>Start an activity</h2><div class="agrid">${Object.entries(ACTS).map(([k,v])=>`<button class="btn" data-a="startAct" data-v="${k}"><span>${v.ic}</span>${esc(v.n)}</button>`).join('')}</div>
  <p class="mut sm">Starting an activity pauses a running core run; stopping it resumes the run.</p>
  <button class="btn blu" data-a="rodCount" id="rodCountBtn">🔢 Rod count on deck</button>
- <div class="row"><button class="btn ghost" data-a="tab" data-v="rpm" id="rpmBtn">⚙ RPM &amp; rpi tool</button><button class="btn ghost" data-a="tab" data-v="sw" id="swBtn">⏱ Stopwatch</button></div><!-- == v6.7 RPM --></div>
+ <div class="row"><button class="btn ghost" data-a="tab" data-v="rpm" id="rpmBtn">⚙ RPM &amp; rpi tool</button><button class="btn ghost" data-a="tab" data-v="sw" id="swBtn">⏱ Stopwatch</button></div>
+ <button class="btn glove blu" data-a="tab" data-v="flow" id="flowLogBtn" style="margin-top:0">💧 Flow test – 5 gal bucket / GPM</button><!-- == v6.7 RPM / v6.9 Flow --></div>
  <div class="card"><h2>Bits & shells</h2>
   <div class="kv"><span>Bit in hole</span><b>${cb?bn(cb)+` · ${fm(cb.m)} m`:'—'}</b></div>
   <div class="kv"><span>Shell in hole</span><b>${cs?bn(cs)+` · ${fm(cs.m)} m`:'—'}</b></div>
@@ -1118,7 +1142,8 @@ function vSettings(){
  ${fixUndoCard()}
  ${undoCards()}
  <div class="row"><button class="btn ghost sm" data-a="csv" data-v="days">CSV days</button><button class="btn ghost sm" data-a="csv" data-v="runs">CSV runs</button><button class="btn ghost sm" data-a="csv" data-v="acts">CSV activities</button></div>
- <button class="btn red" data-a="wipe" style="margin-top:14px">Delete ALL data</button></div>`;
+ <button class="btn red" data-a="wipe" style="margin-top:14px">Delete ALL data</button>
+ <p class="mut sm c" id="appVer" style="margin:16px 0 0">Drill Tracker v6.9</p></div>`;
 }
 /* ===== Actions ===== */
 function curSeg(){return S.run.segs[S.run.segs.length-1]}
@@ -1556,7 +1581,7 @@ const DRV_API='https://www.googleapis.com/drive/v3/files',DRV_UP='https://www.go
 const drv={token:null,exp:0,busy:false,gsiP:null};
 const driveConfigured=()=>!!String(GDRIVE_CLIENT_ID||'').trim();
 const isOffline=()=>{try{return navigator.onLine===false}catch(e){return false}};
-function exportData(){const o=JSON.parse(JSON.stringify(S));delete o.fixUndo;return o} // QA62-4: never carries a fix undo (it lives in ffdt.fixundo anyway)
+function exportData(){const o=JSON.parse(JSON.stringify(S));delete o.fixUndo;delete o.flowClock;return o} // QA62-4: never carries a fix undo (it lives in ffdt.fixundo anyway). v6.9: the in-progress bucket timer is not part of a backup.
 function dataCounts(o){const days=Object.values((o&&o.days)||{}).filter(d=>d&&typeof d==='object');let runs=0,acts=0,m=0,last='';
  days.forEach(d=>{runs+=Array.isArray(d.runs)?d.runs.length:0;acts+=Array.isArray(d.acts)?d.acts.length:0;try{m+=+mineCalc(d).counted||0}catch(e){}if(d.date&&d.date>last)last=d.date});return{days:days.length,runs,acts,m:r2(m),lastDate:last||null}}
 function loadGsi(){
@@ -2588,6 +2613,121 @@ Object.assign(A,{tileFix,
  tileStep(el){const f=$('#mf');if(!f||!f.elements.tileV)return;const c=fixParse(f.elements.tileV.value);f.elements.tileV.value=mmss(Math.max(0,(c==null||isNaN(c)?0:c)+(+el.dataset.v)*1000))}});
 // == v6.7 RPM end
 
+/* == v6.9 Flow test (bucket GPM) begin
+   Leo: time a 5 gal bucket at a gauge setting (1–10) to get gallons per minute.
+   Saved tests live in S.flowTests under ffdt.v1 (schema v8). No sample data is pre-filled.
+   The in-progress stopwatch is S.flowClock (timestamps, so it survives a lock / redraw) and is not exported. */
+const US_GAL_L=3.78541;
+const r1=n=>Math.round(n*10)/10;
+function flowDefault(){if(!S||S._corrupt)return;if(!Array.isArray(S.flowTests))S.flowTests=[]}
+function flowOk(t){if(!t||typeof t!=='object')return false;const gpm=+t.gpm,gal=+t.gal,sec=+t.sec;return flowGaugeOk(t.gauge)&&gal>0&&isFinite(gal)&&sec>0&&isFinite(sec)&&gpm>0&&isFinite(gpm)}
+const flowAll=()=>(S&&Array.isArray(S.flowTests))?S.flowTests:[];
+const flowList=()=>flowAll().filter(flowOk);
+function flowGaugeOk(g){const n=num(g);return n!=null&&n>=1&&n<=10&&Math.abs(n*2-Math.round(n*2))<1e-9}
+function flowGpm(gal,sec){const g=num(gal),s=num(sec);if(!(g>0)||!(s>0))return null;const gpm=g*60/s;return{gpm,lpm:gpm*US_GAL_L}}
+function flowGal(qty,unit){const q=num(qty);if(!(q>0)||!isFinite(q))return null;const g=unit==='L'?q/US_GAL_L:q;return isFinite(g)?g:null}
+function flowIdOf(t){const k=[t&&t.t,t&&t.gauge,t&&t.gal,t&&t.sec,t&&t.gpm,t&&t.lpm,t&&t.unit,t&&t.bucket,t&&t.hole,t&&t.dayId,t&&t.date,t&&t.shift].map(x=>x==null?'':String(x)).join('\t');let h=2166136261;for(let i=0;i<k.length;i++){h^=k.charCodeAt(i);h=Math.imul(h,16777619)}return 'ftc_'+(h>>>0).toString(36)}
+function flowGiveIds(list){if(!Array.isArray(list))return;const used=new Set(list.filter(e=>e&&e.id!=null&&e.id!=='').map(e=>String(e.id)));list.forEach(e=>{if(!e||typeof e!=='object'||(e.id!=null&&e.id!==''))return;let id=flowIdOf(e),n=1;while(used.has(id))id=flowIdOf(e)+'-'+(++n);e.id=id;used.add(id)})}
+let flowTapAt=0,flowResetUndo=null;
+const flowTapOk=()=>Date.now()-flowTapAt>=700;
+function flowArm(){flowTapAt=Date.now()}
+function flowChart(tests){const m=new Map();(tests||flowList()).forEach(t=>{if(!t||typeof t!=='object'||!flowGaugeOk(t.gauge))return;const gpm=+t.gpm;if(!(gpm>0)||!isFinite(gpm))return;const k=+t.gauge;if(!m.has(k))m.set(k,{gauge:k,n:0,sum:0,sumL:0});const o=m.get(k);o.n++;o.sum+=gpm;o.sumL+=(+t.lpm>0&&isFinite(+t.lpm)?+t.lpm:gpm*US_GAL_L)});
+ return[...m.values()].sort((a,b)=>a.gauge-b.gauge).map(o=>({gauge:o.gauge,n:o.n,gpm:o.sum/o.n,lpm:o.sumL/o.n}))}
+function flowEstimate(gauge,tests){const g=num(gauge),pts=flowChart(tests);if(g==null||!pts.length)return null;
+ const ex=pts.find(p=>p.gauge===g);if(ex)return{kind:'avg',gauge:g,gpm:ex.gpm,lpm:ex.lpm,n:ex.n};
+ let lo=null,hi=null;for(const p of pts){if(p.gauge<g)lo=p;if(p.gauge>g&&hi==null)hi=p}if(!lo||!hi)return null;
+ const t=(g-lo.gauge)/(hi.gauge-lo.gauge);return{kind:'est',gauge:g,gpm:lo.gpm+t*(hi.gpm-lo.gpm),lpm:lo.lpm+t*(hi.lpm-lo.lpm),lo:lo.gauge,hi:hi.gauge}}
+let FL={gauge:5,qty:5,unit:'gal',view:'gal',sec:'',est:'',link:true},FLready=false;
+const flowHasPref=()=>!!(S&&(S.flowUnit==='L'||S.flowUnit==='gal')&&num(S.flowBucket)>0);
+function flowInit(){if(FLready)return;FLready=true;if(flowHasPref()){FL.unit=S.flowUnit;FL.view=S.flowUnit;FL.qty=num(S.flowBucket)}}
+function flowSavePref(){if(!S||S._corrupt)return;if(!(FL.unit==='L'||FL.unit==='gal'))return;const n=num(FL.qty);if(!(n>0))return;S.flowUnit=FL.unit;S.flowBucket=n;save()}
+function flowViewStr(){if(FL.qty==null||!isFinite(+FL.qty)||!(+FL.qty>0))return'';if(FL.view===FL.unit)return String(FL.qty);
+ const gal=flowGal(FL.qty,FL.unit);if(gal==null)return'';const v=FL.view==='L'?gal*US_GAL_L:gal;return v.toFixed(6).replace(/\.?0+$/,'')}
+function flowClk(){const o=S&&S.flowClock;if(!o||typeof o!=='object')return{s:null,acc:0};return{s:typeof o.s==='number'&&isFinite(o.s)?o.s:null,acc:+o.acc>0?+o.acc:0}}
+function flowClkPut(o){if(!S||S._corrupt)return;if(!o||(o.s==null&&!(o.acc>0))){if('flowClock' in S)delete S.flowClock}else S.flowClock={s:o.s,acc:o.acc};save()}
+const flowMs=(o=flowClk(),now=Date.now())=>Math.max(0,(+o.acc||0)+(o.s!=null?now-o.s:0));
+function flowSecNow(){const o=flowClk();if(o.s!=null)return Math.round(flowMs(o)/100)/10;const s=num(FL.sec);if(s>0)return s;if(o.acc>0)return Math.round(flowMs(o)/100)/10;return null}
+function flowCurGal(){return flowGal(FL.qty,FL.unit)}
+function flowCur(){const gal=flowCurGal(),sec=flowSecNow(),r=flowGpm(gal,sec);return r?Object.assign({gal,sec},r):null}
+function flowBucketBad(){return FL.qty==null||flowGal(FL.qty,FL.unit)==null}
+function flowBucketErrHtml(){return flowBucketBad()?`<p class="mut sm" id="flowBucketErr">Enter bucket size</p>`:''}
+function flowResHtml(){if(flowBucketBad())return `<p class="mut sm" id="flowResEmpty">Enter bucket size</p>`;const r=flowCur();if(!r)return `<p class="mut sm" id="flowResEmpty">Start the watch when water hits the bucket, stop when it’s full – or type the seconds.</p>`;
+ return `<div id="flowRes"><div class="big amb" id="flowGpm">${r1(r.gpm).toFixed(1)} <span style="font-size:22px">US gpm</span></div><p class="c" id="flowLpm" style="font-weight:800;margin:4px 0 0">${r1(r.lpm).toFixed(1)} L/min</p></div>`}
+function flowEstHtml(){const e=flowEstimate(FL.est);if(!e)return FL.est?`<p class="mut sm" id="flowEstOut">Need a saved test on both sides of that setting to estimate – no guess past the ends of your chart.</p>`:`<p class="mut sm" id="flowEstOut">Type a gauge setting to estimate from your chart. It’s clearly marked as an estimate.</p>`;
+ if(e.kind==='avg')return `<div class="rcres ok" id="flowEstOut">${r1(e.gpm).toFixed(1)} US gpm · ${r1(e.lpm).toFixed(1)} L/min <span class="mut sm">average of ${plural(e.n,'test')} at gauge ${fm(e.gauge)}</span></div>`;
+ return `<div class="rcres mid" id="flowEstOut"><div>${r1(e.gpm).toFixed(1)} US gpm · ${r1(e.lpm).toFixed(1)} L/min</div><div class="mut sm">Estimate from your tests at ${fm(e.lo)} and ${fm(e.hi)} – not a measured test</div></div>`}
+function vFlow(){flowInit();const o=flowClk(),run=o.s!=null,d=D(),tests=flowList(),chart=flowChart(tests);
+ const secN=flowSecNow(),ms=run||(o.acc>0&&!(num(FL.sec)>0))?flowMs(o):(secN>0?secN*1000:0);
+ const g=FL.gauge,linkOn=!!(d&&FL.link),unitLab=FL.view==='L'?'L':'US gal';
+ if(!flowHasPref())return `<button class="btn ghost sm" data-a="tab" data-v="log" id="flowBack">← Log</button>
+ <div class="card" id="flowCard"><h2>💧 Flow test</h2>
+  <p class="lead mut sm" id="flowPickLead">First, which bucket do you use? This is remembered – you can change it later.</p>
+  <button class="btn huge" data-a="flowPick" data-v="gal" id="flowPickGal">5 US gal</button>
+  <button class="btn huge blu" data-a="flowPick" data-v="L" id="flowPickL">20 L pail</button>
+ </div>`;
+ return `<button class="btn ghost sm" data-a="tab" data-v="log" id="flowBack">← Log</button>
+ <div class="card" id="flowCard"><h2>💧 Flow test</h2>
+  <p class="lead mut sm">Time the fill, then save. Chart is yours – nothing is pre-filled.</p>
+  <div class="big" id="flowTime">${ms?swFmt(ms):'0:00.0'}</div>
+  <p class="c sm ${run?'grn':'mut'}" id="flowState">${run?'● running – stop when the bucket is full':(o.acc||num(FL.sec)>0)?'⏸ stopped':'ready – start when water hits the bucket'}</p>
+  ${run?`<button class="btn huge red" data-a="flowStop" id="flowStop">■ STOP</button>`:`<button class="btn huge grn" data-a="flowStart" id="flowStart">▶ START</button>${o.acc||num(FL.sec)>0?`<button class="btn ghost sm" data-a="flowReset" id="flowReset">↺ Reset watch</button>`:''}`}
+  ${run?'':`<label>Or type the seconds<input data-flow="sec" id="flowSec" type="number" inputmode="decimal" step="any" min="0" value="${esc(FL.sec)}" placeholder="e.g. 45" autocomplete="off"></label>`}
+  <label>Gauge setting (1–10)</label>
+  <div class="flowg" id="flowGauge"><button class="btn ghost glove" data-a="flowStep" data-v="-0.5" id="flowGMinus" ${g<=1?'disabled':''}>− 0.5</button><div class="gv" id="flowGV">${fm(g)}</div><button class="btn ghost glove" data-a="flowStep" data-v="0.5" id="flowGPlus" ${g>=10?'disabled':''}>＋ 0.5</button></div>
+  <label>Bucket size</label>
+  <div class="flowbkt" id="flowBkt"><input data-flow="bucket" id="flowBucket" type="number" inputmode="decimal" step="any" min="0" value="${esc(flowViewStr())}" autocomplete="off"><span class="u" id="flowBucketUnit">${esc(unitLab)}</span></div>
+  ${flowBucketErrHtml()}
+  <div class="flowunit" id="flowUnit"><button class="btn ${FL.view==='gal'?'':'ghost'} glove" data-a="flowUnit" data-v="gal" id="flowUnitGal">US gal</button><button class="btn ${FL.view==='L'?'':'ghost'} glove" data-a="flowUnit" data-v="L" id="flowUnitL">Litres</button></div>
+  <div id="flowResBox">${flowResHtml()}</div>
+  ${d?`<label class="chk big"><input type="checkbox" id="flowLink" data-flowchk="1" ${linkOn?'checked':''}>Link to this shift${d.hole||d.date?' – '+esc([d.hole,nice(d.date),d.shift].filter(Boolean).join(' · ')):''}</label>`:'<p class="mut sm" id="flowNoShift">No shift open – the test still saves, just not linked to a hole.</p>'}
+  <button class="btn huge blu" data-a="flowSave" id="flowSave">✔ SAVE TEST</button>
+ </div>
+ <div class="card" id="flowChartCard"><h2>Your valve chart</h2>
+  ${chart.length?`<table class="flowtbl" id="flowChart"><thead><tr><th>Gauge</th><th class="n">Avg gpm</th><th class="n">Avg L/min</th><th class="n">Tests</th></tr></thead><tbody>${chart.map(p=>`<tr><td>${fm(p.gauge)}</td><td class="n">${r1(p.gpm).toFixed(1)}</td><td class="n">${r1(p.lpm).toFixed(1)}</td><td class="n">${p.n}</td></tr>`).join('')}</tbody></table>
+  <h3>Estimate at a setting</h3>
+  <label>Gauge setting<input data-flow="est" id="flowEst" type="number" inputmode="decimal" step="0.5" min="1" max="10" value="${esc(FL.est)}" placeholder="e.g. 5.5" autocomplete="off"></label>
+  ${flowEstHtml()}`:'<p class="mut sm" id="flowChartEmpty">No tests yet. Save a test to start your chart – nothing is filled in for you.</p>'}
+ </div>
+ ${tests.length?`<div class="card" id="flowLogCard"><h2>Saved tests</h2>${tests.slice().sort((a,b)=>(b.t||0)-(a.t||0)).map(t=>{const when=t.t?`${nice(todayStr(new Date(t.t)))} ${hm(t.t)}`:'';const hole=[t.hole,t.date?nice(t.date):'',t.shift].filter(Boolean).join(' · ');
+  const lpm=isFinite(+t.lpm)&&+t.lpm>0?+t.lpm:+t.gpm*US_GAL_L;
+  return `<div class="li" data-fid="${esc(t.id)}"><div class="x"><b>Gauge ${fm(t.gauge)} · ${r1(+t.gpm).toFixed(1)} US gpm · ${r1(lpm).toFixed(1)} L/min</b><span class="mut sm">${esc(when)}${t.sec!=null?' · '+fm(t.sec)+' s':''}${t.gal!=null?' · '+fm(t.unit==='L'?(t.bucket!=null?t.bucket:t.gal*US_GAL_L):t.gal)+' '+(t.unit==='L'?'L':'US gal'):''}${hole?' · '+esc(hole):''}</span></div><button class="btn ghost sm" data-a="flowDel" data-v="${esc(t.id)}">🗑</button></div>`}).join('')}</div>`:''}`}
+Object.assign(A,{
+ flowPick(el){const v=el.dataset.v;if(v==='L'){FL.qty=20;FL.unit='L';FL.view='L'}else{FL.qty=5;FL.unit='gal';FL.view='gal'}flowSavePref();render()},
+ flowStep(el){const n=r2((+FL.gauge||5)+(+el.dataset.v));FL.gauge=Math.min(10,Math.max(1,n));render()},
+ flowUnit(el){const to=el.dataset.v;if(to!=='L'&&to!=='gal'||to===FL.view)return;FL.view=to;render()},
+ flowStart(){if(flowClk().s!=null)return;if(!flowTapOk())return;flowResetUndo=null;flowClkPut({s:Date.now(),acc:0});FL.sec='';flowArm();buzz();render()},
+ flowStop(){if(!flowTapOk())return;const o=flowClk();if(o.s==null)return;const ms=flowMs(o);flowClkPut({s:null,acc:ms});FL.sec=String(Math.round(ms/100)/10);flowArm();buzz();render()},
+ flowReset(){const prev={clk:S&&S.flowClock?{s:S.flowClock.s,acc:S.flowClock.acc}:null,sec:FL.sec};if(!prev.clk&&!(num(prev.sec)>0)){flowClkPut(null);FL.sec='';flowResetUndo=null;render();return}flowClkPut(null);FL.sec='';flowResetUndo=prev;render();
+  const t=$('#toast');clearTimeout(toast.t);t.className='';t.innerHTML='Watch reset <button type="button" id="flowUndoBtn" data-a="flowUndoReset">Undo</button>';t.style.display='block';toast.t=setTimeout(()=>{t.style.display='none';t.textContent='';flowResetUndo=null},4500)},
+ flowUndoReset(){const u=flowResetUndo;if(!u)return;flowResetUndo=null;if(u.clk)S.flowClock=u.clk;else if(S&&('flowClock' in S))delete S.flowClock;FL.sec=u.sec||'';save();const t=$('#toast');clearTimeout(toast.t);t.style.display='none';t.textContent='';render()},
+ async flowSave(){if(!flowGaugeOk(FL.gauge)){toast('Gauge must be 1–10 in half steps',true);return}
+  const gal=flowCurGal(),sec=flowSecNow();
+  if(FL.qty==null||gal==null||!isFinite(gal)){toast('Enter a valid bucket size first – nothing saved',true);return}
+  if(!(gal>=0.1)){toast(FL.view==='L'?'Bucket must be at least 0.4 L – nothing saved':'Bucket must be at least 0.1 US gal – nothing saved',true);return}
+  const calc=flowGpm(gal,sec);if(!calc){toast('Time the bucket or type the seconds first – nothing saved',true);return}
+  const r=Object.assign({gal,sec},calc);
+  if(r.sec<1||r.sec>3600){const msg=r.sec<1?'That time is under 1 second – check the watch. Save anyway?':'That time is over 1 hour – check the watch. Save anyway?';if(!await confirmBox(msg,'Save anyway'))return}
+  flowDefault();const d=D(),row={id:uid(),t:Date.now(),gauge:+FL.gauge,gal:r2(r.gal),sec:r.sec,gpm:r.gpm,lpm:r.lpm,unit:FL.unit,bucket:num(FL.qty)};
+  if(d&&FL.link){row.dayId=d.id;if(d.hole)row.hole=d.hole;if(d.date)row.date=d.date;if(d.shift)row.shift=d.shift}
+  const prevClk=S.flowClock,prevSec=FL.sec;
+  S.flowTests.push(row);if(FL.unit==='L'||FL.unit==='gal'){S.flowUnit=FL.unit;if(num(FL.qty)>0)S.flowBucket=num(FL.qty)}
+  if('flowClock' in S)delete S.flowClock;FL.sec='';
+  if(save()){render();const bktLab=FL.unit==='L'?`${fm(FL.qty)} L`:`${fm(FL.qty)} gal`;toast(`✔ Saved ${bktLab} / ${fm(r.sec)} s → ${r1(r.gpm).toFixed(1)} gpm`)}
+  else{S.flowTests.pop();if(prevClk)S.flowClock=prevClk;else if('flowClock' in S)delete S.flowClock;FL.sec=prevSec;render()}},
+ async flowDel(el){const id=el.dataset.v,L=flowAll(),x=L.find(t=>t&&String(t.id)===String(id));if(!x)return;
+  if(!await ask('Delete this flow test?',[],{ok:'Delete',danger:true,focusCancel:true,msg:`<div id="flowDelMsg">Gauge ${fm(x.gauge)} · ${r1(+x.gpm).toFixed(1)} US gpm${x.t?' · '+esc(hm(x.t)):''}</div>`}))return;
+  const i=L.indexOf(x);if(i<0)return;L.splice(i,1);if(save()){render();toast('Deleted')}else{L.splice(i,0,x);render()}}
+});
+document.addEventListener('change',e=>{if(e.target&&e.target.id==='flowLink')FL.link=!!e.target.checked});
+document.addEventListener('input',e=>{const el=e.target;if(!el.matches||!el.matches('[data-flow]'))return;
+ if(el.dataset.flow==='sec'){if(flowClk().s!=null)return;FL.sec=el.value;flowClkPut(null)}
+ else if(el.dataset.flow==='bucket'){const n=num(el.value);if(n!=null&&n>0&&isFinite(n)){FL.qty=n;FL.unit=FL.view;flowSavePref()}else FL.qty=null}
+ else if(el.dataset.flow==='est'){FL.est=el.value;const x=$('#flowEstOut');if(x){const h=flowEstHtml();const tmp=document.createElement('div');tmp.innerHTML=h;const n2=tmp.firstElementChild;if(n2&&x.parentNode)x.replaceWith(n2)}return}
+ const box=$('#flowResBox');if(box)box.innerHTML=flowResHtml();
+ const err=$('#flowBucketErr');const eh=flowBucketErrHtml();if(err&&!eh)err.remove();else if(eh){const tmp=document.createElement('div');tmp.innerHTML=eh;const n2=tmp.firstElementChild;if(err)err.replaceWith(n2);else{const bkt=$('#flowBkt');if(bkt&&n2)bkt.after(n2)}}});
+setInterval(()=>{if(tab!=='flow'||!$('#modal').hidden)return;const o=flowClk(),el=$('#flowTime');if(el&&o.s!=null)el.textContent=swFmt(flowMs(o))},200);
+/* == v6.9 Flow test end */
+
 /* ===== Events ===== */
 document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el)return;const f=A[el.dataset.a];if(f){e.preventDefault();Promise.resolve(f(el)).catch(err=>toast('Error: '+err.message))}});
 const HRS_B=['travel','preop','dir','cross.dir'],HRS_SB=['travel','preop','shiftLen']; // typed hours boxes on the Shift tab / Settings
@@ -2608,8 +2748,10 @@ function updDerived(){const d=D();if(!d)return;const c=d.cross||{},set=(id,t)=>{
 function applyImport(data,mode){
  const keep=S&&S.settings?{drivePending:S.settings.drivePending,driveLast:S.settings.driveLast,driveConsented:S.settings.driveConsented}:{};
  if(mode==='replace'){S=data}else{if(S&&S._corrupt)S.days={};Object.assign(S.days,data.days);if(data.crossDays&&typeof data.crossDays==='object')S.crossDays=Object.assign({},S.crossDays||{},data.crossDays);if(data.settings)S.settings=Object.assign({},S.settings,data.settings);if(data.cur)S.cur=data.cur;
-  if(data.maint&&Array.isArray(data.maint.log)){const M=maintEnsure();maintIds(M.log);const inc=maintIds(data.maint.log.filter(e=>e&&typeof e==='object').map(e=>Object.assign({},e)));inc.forEach(e=>{const i=M.log.findIndex(x=>x&&typeof x==='object'&&String(x.id)===String(e.id));if(i>=0)M.log[i]=e;else M.log.push(e)});M.log=maintDedupe(M.log)}} // v6.3: merge adds / overwrites oil changes by id; v6.4 (QA66-a/b): id-less entries get content ids first (a repeat merge overwrites, never duplicates), then one per item per week, newest kept
- if(S){delete S._corrupt;S.settings=Object.assign({},S.settings||{},keep)}loadError=null;clearFix();save();load();save();render()} // QA62-4: an import never brings back (or keeps) a fix undo
+  if(data.maint&&Array.isArray(data.maint.log)){const M=maintEnsure();maintIds(M.log);const inc=maintIds(data.maint.log.filter(e=>e&&typeof e==='object').map(e=>Object.assign({},e)));inc.forEach(e=>{const i=M.log.findIndex(x=>x&&typeof x==='object'&&String(x.id)===String(e.id));if(i>=0)M.log[i]=e;else M.log.push(e)});M.log=maintDedupe(M.log)}
+  if(Array.isArray(data.flowTests)){if(!Array.isArray(S.flowTests))S.flowTests=[];data.flowTests.filter(flowOk).forEach(e=>{const x=Object.assign({},e);if(!x.id)x.id=flowIdOf(x);const i=S.flowTests.findIndex(y=>y&&String(y.id)===String(x.id));if(i>=0){if(flowOk(x))S.flowTests[i]=x}else S.flowTests.push(x)})}
+  } // v6.3: merge adds / overwrites oil changes by id; v6.4 (QA66-a/b): id-less entries get content ids first (a repeat merge overwrites, never duplicates), then one per item per week, newest kept. v6.9: flow tests merge by id (invalid / null rows skipped). Merge does not overwrite the phone's last bucket size / unit.
+ if(S){delete S._corrupt;S.settings=Object.assign({},S.settings||{},keep);if(Array.isArray(S.flowTests)){S.flowTests=S.flowTests.filter(flowOk);flowGiveIds(S.flowTests)}}loadError=null;clearFix();save();load();save();render()} // QA62-4: an import never brings back (or keeps) a fix undo. v6.9: drop null / invalid flowTests on import (view also filters). Id-less imported flow rows get a stable content id so a repeat merge does not duplicate.
 $('#impfile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;const text=await file.text();let data;try{data=JSON.parse(text)}catch(err){toast('Not a valid backup file');return}
  if(data&&data.app==='drill-tracker'&&data.data&&data.data.days)data=data.data; // a Drive backup file also imports
  if(!data||!data.days){toast('Not a Drill Tracker backup');return}
@@ -2637,6 +2779,7 @@ if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
 load();render();wake();
 window.App={S:()=>S,A,tpFill,shiftMap,shiftsCovered,isMyName,nextDayPlan,maintDedupe,maintIds,exportData,weekStart,maintWeek,maintDone,bfCalc,bfDay,save:()=>save(),takeSafe0,waterCard,extraRows,statsData,statsText,statRange,setStat:(f,a,b)=>{statF=f;if(a!=null)statCustom.from=a;if(b!=null)statCustom.to=b},bitAlerts,bitAvg,bitTotalM,liveRunM,bfMetres,bfIsMe,helperOut,drillLabel,myName:()=>myName(),bfStage:()=>bfStage,hitchText,schedType,rotaAnchorFor,paceCalc,rcCalc,wrapData,bfCheck,bf:()=>bfRows,setBf:r=>{bfRows=r},crewStr,dataCounts,driveConfigured,drv,dayCalc,agg,stats,reportText,buildComments,periodAt,hitchInfo,workDate,cutoffHour,runStats,mineCalc,crossCalc,mineOverlap,actH,actElapsedMs,isActPaused,pausedMs,beginActPause,endActPause,pauseRun,resumeRun,loadError:()=>loadError,render,setTab:t=>{tab=t;viewDay=null;render()}};
 Object.assign(window.App,{newRunPlan,applyNewRun,newRunDefaults,lastEndOn,runDate,noWork,tilePlan,tileApply,swRate,swMs,swFmt,swGet,rpmCalc,rpiCalc,rpiBand,rpmAvg,rpmOf,rpmLoadFile,RP:()=>RP,rpmVid:()=>rpmVid}); // == v6.7 RPM
+Object.assign(window.App,{flowGpm,flowGal,flowChart,flowEstimate,flowDefault,flowList,flowOk,flowHasPref,flowViewStr,flowGaugeOk,flowMs,flowClk,flowSecNow,US_GAL_L,r1,FL:()=>FL}); // == v6.9 Flow
 </script>
 </body>
 </html>
