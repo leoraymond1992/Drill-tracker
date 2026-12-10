@@ -57,6 +57,7 @@ label.chk.big{font-size:20px;font-weight:800;min-height:72px}label.chk.big input
 .segs div{background:var(--card2);border-radius:10px;padding:8px 4px;text-align:center;font-size:13px;color:var(--mut)}
 .segs div b{display:block;font-size:20px;color:var(--tx);font-variant-numeric:tabular-nums}
 .segs div.act{outline:3px solid var(--amb)}
+/* == v7.0 6 m barrel */.ph-rod{background:#123a3a;color:#5eead4}.segs.s5{grid-template-columns:repeat(5,1fr)}.segs.s5 div b{font-size:18px}
 .mut{color:var(--mut)}.sm{font-size:14px}.c{text-align:center}.amb{color:var(--amb)}.grn{color:var(--grn)}.red{color:var(--red)}
 .li{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:10px 0}
 .li:first-child{border-top:0}
@@ -70,6 +71,7 @@ label.chk.big{font-size:20px;font-weight:800;min-height:72px}label.chk.big input
 .run-live{border:2px solid var(--grn)}
 .run-paused{border:2px solid var(--amb)}
 .btn.glove{min-height:72px;font-size:20px}
+.btn.teal{background:#2dd4bf;color:#042f2e}/* r3: rod option buttons, not the blue of Fix */
 /* v6.8 New run / new hole sheet */
 .nrtog{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 12px}
 .nrtog label.nrt{position:relative;margin:0}
@@ -353,6 +355,7 @@ function load(){
   if((S.v||1)<7)S.v=7;
   if('fixUndo' in S)delete S.fixUndo; // v6.1 QA62-7: the fix undo lives in ffdt.fixundo now; an r2 test build kept it here – dropped (in memory only, never rewrites old data)
   try{flowDefault()}catch(e){} // == v6.9 Flow: missing / bad flowTests → [] (in memory)
+  try{bar70()}catch(e){} // == v7.0: in memory only – a bad barrel6 / live-run bl is dropped; days are never touched (6 m fields are optional, absent = 3 m)
   if((S.v||1)<8)S.v=8;
   // v8 (Flow test / bucket GPM): old states get an empty flowTests list in memory; everything else stays untouched.
   // v6/v7→v8 is in memory on load: stored v6/v7 data stays byte-identical until the next normal save writes v:8. Older data (<v6) is still written at once (now v8 + flowTests:[]).
@@ -415,11 +418,76 @@ const inc=()=>+S.settings.round||0.25;
 const rh=h=>Math.round((h||0)/inc()+1e-9)*inc();
 function th(h){if(!h)return'';return String(+rh(h).toFixed(2))}
 function fh(h){const v=+rh(h).toFixed(2);let s=String(v);if(v>0&&v<1)s=s.replace(/^0/,'');return s}
+/* == v7.0 6 m core barrel (Leo, Dec 10): Latch → Drill (first 3 m) → Adding rod → Drill (second 3 m) → Pull tube → save ONE 6 m run.
+   A 6 m run has r.bl=6. The rod-add step is stored as a Drill segment with rod:1 ({t:'drill',p,s,e,rod:1}), so v6.9 (rollback) reads it
+   as Drill time and the run Total / Coring hours stay the same there. v7 reads it as its own step 'rod' (sk). A pause during the rod step
+   keeps r.resume='drill' + r.resumeRod=1 (v6.9 would resume as Drill). The last barrel choice is S.settings.barrel6 (true = 6 m; absent = 3 m,
+   the old behaviour). 3 m runs never get bl, rod or resumeRod, so their data is byte-for-byte what v6.9 writes. */
+const ROD6=3;
+function sk(s){return s&&s.t==='drill'&&s.rod?'rod':(s&&s.t)}
+function mkSeg(t,p,s,e){return t==='rod'?{t:'drill',p,s,e,rod:1}:{t,p,s,e}}
+function relSeg(s,t,x){const o=Object.assign({},s,x);o.t=t==='rod'?'drill':t;if(t==='rod')o.rod=1;else{delete o.rod;delete o.rl}return o}
+function is6(r){return !!r&&+r.bl===6}
+function hasRodSeg(r){return !!r&&(r.segs||[]).some(s=>sk(s)==='rod')}
+function rodAdded(r){let seen=false;for(const s of (r&&r.segs)||[]){const k=sk(s);if(k==='rod')seen=true;else if(seen&&k==='drill')return true}return false}
+/* v7.0 r2 (Leo, Dec 10 13:12): rod options. A rod step = one or more rod segs in a row (pauses inside don't split it). The first rod step
+   of a 6 m run is the 3 m rod of the barrel (as in r1). After a rod is on and the next stretch is drilled, Leo can add another rod:
+   a 3 m rod (rod seg, no rl) or a 6 m rod (rl:6 on its segs). Each extra rod adds its length to r.target at the first tap (undo takes it
+   off). v6.9 reads every rod seg as Drill and ignores rl, so totals stay right after a rollback. */
+function rodEvents(r){const sg=(r&&r.segs)||[],ev=[];let prev=null;sg.forEach((s,i)=>{if(s.t==='pause')return;const k=sk(s);
+ if(k==='rod'){if(prev!=='rod')ev.push({i,p:+s.p||0,rl:ROD6,segs:[],done:false});const e=ev[ev.length-1];e.segs.push(i);if(+s.rl===6)e.rl=6}prev=k});
+ ev.forEach(e=>{const last=e.segs[e.segs.length-1];e.done=sg.slice(last+1).some(s=>sk(s)==='drill')});return ev}
+// v7.0 r3 (R2-2): Undo for an extra rod step while nothing was drilled after it, also when the step was paused (a pause, or a hold by
+// Breakdown / Water) and resumed: then the rod seg is followed by a closed pause and a new rod seg, so the old "previous seg is the drill" test fails.
+// Undo turns the extra rod step's rod segs back into Drill (pauses inside stay), takes its length off the target, and a paused run stays paused
+// (it will resume as Drill). Only extra rods: the first rod's undo is unchanged (r1).
+function extraUndoOk(r){if(!is6(r)||r.endEarly)return false;const ev=rodEvents(r);if(ev.length<2||ev[ev.length-1].done)return false;
+ const sg=r.segs,s=sg[sg.length-1];if(!s)return false;
+ if(s.t==='pause')return s.e==null&&getResume(r)==='rod';
+ return s.e==null&&sk(s)==='rod'}
+function extraUndo(r){const sg=r.segs,ev=rodEvents(r),le=ev[ev.length-1],paused=sg[sg.length-1].t==='pause';
+ let k=le.i-1;while(k>=0&&sg[k].t==='pause')k--;
+ if(k<0||sk(sg[k])!=='drill'||(+sg[k].p||0)!==le.p)return false;
+ for(let i=le.i;i<sg.length;i++)if(sk(sg[i])==='rod'){delete sg[i].rod;delete sg[i].rl}
+ for(let i=sg.length-1;i>0;i--){const a=sg[i-1],b=sg[i];if(a.t==='drill'&&!a.rod&&b.t==='drill'&&!b.rod&&a.p===b.p&&a.e===b.s){a.e=b.e;sg.splice(i,1)}}
+ r.target=r2(r.target-le.rl);
+ if(paused){r.resume='drill';delete r.resumeRod}
+ return true}
+function rodMs(r,e){return e.segs.reduce((x,i)=>{const s=r.segs[i];return x+Math.max(0,(s.e||Date.now())-s.s)},0)}
+function setResume(r,t){if(t==='rod'){r.resume='drill';r.resumeRod=1}else{r.resume=t;delete r.resumeRod}}
+function getResume(r){if(r.resume==='drill'&&r.resumeRod){const sg=r.segs||[];let k=sg.length-1;while(k>=0&&sg[k].t==='pause')k--;
+ if(k<0||sk(sg[k])==='rod'||!hasRodSeg(r))return 'rod'} // r1: a leftover resumeRod (v6.9 resumed and paused again in Drill) is ignored: the step before the pause must be the rod step
+ return r.resume||'drill'}
+function clrResume(r){delete r.resume;delete r.resumeRod}
+function nextPh(r,t){if(t==='rod')return 'drill';if(t==='drill'&&is6(r)&&!hasRodSeg(r))return 'rod';return NEXT_PH[t]}
+function set6(){return !!(S&&S.settings&&S.settings.barrel6===true)}
+function runLenOf(r){return is6(r)?6:(+S.settings.runLen||3)}
+// default "depth reached": a 6 m run that ends before the rod is added reached from + 3 m (never above where the last piece started)
+// "End run here" default: where the piece started; once a 6 m run has its rod step, from + 3 (not above the piece start)
+function endDef(r,last){if(is6(r)&&hasRodSeg(r)){const ev=rodEvents(r),t=r2(Math.min(r.target,r.from+ROD6+ev.slice(0,-1).reduce((x,e)=>x+e.rl,0))); /* r2: the depth where the last rod went on */return last&&last.from!=null&&t<last.from?last.from:t}return last.from}
+function runDefTo(r){if(!is6(r))return r.target;const ev=rodEvents(r);if(ev.length&&ev.every(e=>e.done))return r.target;const last=r.pieces[r.pieces.length-1],t=r2(Math.min(r.target,r.from+ROD6+ev.filter(e=>e.done).reduce((x,e)=>x+e.rl,0))); /* r2: a rod not drilled yet doesn't count */return last&&last.from!=null&&t<last.from?last.from:t}
+// the barrel can be switched while the first piece is still latching / drilling and no rod step exists
+function canSwitch(r){if(!r||hasRodSeg(r)||r.endEarly||(r.pieces||[]).length!==1||r.from==null)return false;const s=r.segs[r.segs.length-1];if(!s||s.e!=null)return false;const k=sk(s)==='pause'?getResume(r):sk(s);return k==='latch'||k==='drill'}
+// store typed v7-reading times (ms) in r.ov; on a run with a rod step the drill / rod pair goes in v6.9 form (see runStats) so both versions agree
+function ovSet(r,vals,cur){r.ov=r.ov||{};const c=cur||runStats(r);
+ if(hasRodSeg(r)&&('drill' in vals||'rod' in vals)){const d=('drill' in vals)?vals.drill:c.drill,rd=('rod' in vals)?vals.rod:c.rod;
+  r.ov.drill=Math.round(d+rd);r.ov.rod=Math.round(rd);r.ov.r7=1;['latch','pull'].forEach(k=>{if(k in vals)r.ov[k]=vals[k]})}
+ else Object.keys(vals).forEach(k=>{if(k==='rod'&&!hasRodSeg(r))return;r.ov[k]=vals[k]})}
+function bar70(){if(!S||S._corrupt||!S.settings)return;if('barrel6' in S.settings&&S.settings.barrel6!==true)delete S.settings.barrel6;if(S.run&&typeof S.run==='object'&&S.run.bl!=null&&+S.run.bl!==6)delete S.run.bl}
+/* v7.0 fix round 1: typed times (r.ov) on a run WITH a rod step. v6.9 has no Rod step, so it types and reads Drill as drill + rod.
+   v7 therefore stores, whenever a drill or rod time is typed on such a run: ov.drill = drill + rod (what v6.9 reads), ov.rod = rod, ov.r7 = 1.
+   Reading: marker r7 → drill = ov.drill − rod; no marker and no ov.rod → written by v6.9 → ov.drill includes the rod, rod = the timed rod (capped
+   at ov.drill); no marker but ov.rod present → an early v7.0 build wrote it → ov.drill excludes the rod (old reading). Both versions show the same Total.
+   Runs with no rod step (all 3 m runs, 6 m runs ended early) are not touched: ov.drill is plain drill, ov.rod is ignored. */
 function runStats(r){
  const now=Date.now(),o={latch:0,drill:0,pull:0,pause:0};
- (r.segs||[]).forEach(s=>{o[s.t]=(o[s.t]||0)+((s.e||now)-s.s)});
- if(r.ov){['latch','drill','pull'].forEach(k=>{if(r.ov[k]!=null)o[k]=r.ov[k]})}
- o.total=o.latch+o.drill+o.pull;
+ (r.segs||[]).forEach(s=>{const k=sk(s);o[k]=(o[k]||0)+((s.e||now)-s.s)});
+ if(r.ov){['latch','drill','pull'].forEach(k=>{if(r.ov[k]!=null)o[k]=r.ov[k]});
+  if(o.rod!=null){const v=r.ov,od=v.drill!=null?+v.drill:null,tr=o.rod; // o.rod != null ⇔ the run has a rod step
+   if(v.r7){const rd=v.rod!=null?+v.rod:tr;if(od!=null){const x=Math.max(0,Math.min(rd,od));o.rod=x;o.drill=od-x}else o.rod=rd}
+   else if(v.rod!=null){o.rod=+v.rod;if(od!=null)o.drill=od} // early v7.0 reading (no marker, typed rod): drill excludes the rod
+   else if(od!=null){const x=Math.max(0,Math.min(tr,od));o.rod=x;o.drill=od-x}}}
+ o.total=o.latch+o.drill+o.pull+(o.rod||0);
  o.m=r2(((r.to??r.target)||0)-(r.from||0));
  o.blocks=(r.pieces||[]).filter(p=>p.blocked).length;
  return o;
@@ -631,15 +699,18 @@ function agg(days){
  ['coredM','dir','cred','dirM','counted','reamAdd'].forEach(k=>o[k]=r2(o[k]));['m','dir','cred','dirM','counted'].forEach(k=>o.cross[k]=r2(o.cross[k]));return o;
 }
 function stats(days){
- const len=+S.settings.runLen||3,all=[];days.forEach(d=>(d.runs||[]).forEach(r=>all.push(runStats(r))));
- const full=all.filter(s=>s.m>=len*0.9&&s.total>0);
+ const len=+S.settings.runLen||3,all=[],rs=[];days.forEach(d=>(d.runs||[]).forEach(r=>{all.push(runStats(r));rs.push(r)}));
+ const isF=(s,i)=>s.m>=(is6(rs[i])?6:len)*0.9&&s.total>0;
+ const full=all.filter(isF); // v7.0: a 6 m run is full at 6 m (old runs: runLen as before)
+ const by=rs.some(is6)?(()=>{const g=six=>{const t=all.filter((s,i)=>isF(s,i)&&is6(rs[i])===six).map(s=>s.total);return{n:rs.filter(r=>is6(r)===six).length,nFull:t.length,avg:t.length?t.reduce((x,y)=>x+y,0)/t.length:0,best:t.length?Math.min(...t):0,worst:t.length?Math.max(...t):0}};const b6=g(true),mx=rs.filter(r=>is6(r)&&rodEvents(r).length>1).length;if(mx){const f6=all.filter((s,i)=>isF(s,i)&&is6(rs[i])),mm=f6.reduce((x,s)=>x+s.m,0);b6.mx=mx;b6.perM=mm?f6.reduce((x,s)=>x+s.total,0)/mm:0} // r2: runs with extra rods stay in the 6 m line; per-metre shown so long runs compare
+ return{b3:g(false),b6}})():null; // r1: only when the data has a 6 m run
  const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
  const tot=full.map(s=>s.total);
  const drillH=H(all.reduce((x,s)=>x+s.drill,0)),m=all.reduce((x,s)=>x+s.m,0);
  const worked=days.filter(d=>(d.runs||[]).length).length;
  return{n:all.length,nFull:full.length,avg:avg(tot),best:tot.length?Math.min(...tot):0,worst:tot.length?Math.max(...tot):0,
   latch:avg(all.map(s=>s.latch)),drill:avg(all.map(s=>s.drill)),pull:avg(all.map(s=>s.pull)),
-  perM:m?all.reduce((x,s)=>x+s.total,0)/m:0,pen:drillH?m/drillH:0,mShift:worked?m/worked:0,m:r2(m)};
+  perM:m?all.reduce((x,s)=>x+s.total,0)/m:0,pen:drillH?m/drillH:0,mShift:worked?m/worked:0,m:r2(m),...(all.some(s=>s.rod!=null)?{rod:(()=>{let t=0,n=0;all.forEach((s,i)=>{if(s.rod==null)return;t+=s.rod;n+=Math.max(1,rodEvents(rs[i]).length)});return n?t/n:0})()}:{}),...(by?{by}:{})};
 }
 function shiftStartMs(d){let t=d&&d.created?d.created:null;(d.runs||[]).forEach(r=>{const s=r.segs&&r.segs[0]&&r.segs[0].s;if(s&&(t==null||s<t))t=s});(d.acts||[]).forEach(a=>{if(a.s&&(t==null||a.s<t))t=a.s});if(S.run&&S.run.dayId===d.id){const s=S.run.segs[0].s;if(t==null||s<t)t=s}return t}
 // On-pace metres: counted drilled metres so far, rate since the shift started, projected to the end of the shift length.
@@ -883,47 +954,53 @@ function recentCard(){
  const days=sortedDays().slice(0,3);if(!days.length)return'';
  return `<div class="card"><h2>Recent shifts</h2>${days.map(d=>{const c=dayCalc(d);return `<div class="li"><div class="x"><b>${nice(d.date)} · ${esc(d.hole||'')}${d.covered?' <span class="pill">COVERED</span>':''}${d.backfilled?' <span class="pill bf">BACKFILLED</span>':''}</b><span class="mut sm">${esc(d.driller||'')} · ${fm(c.mine.counted)} m counted · ${th(c.total)||0} hrs</span></div><button class="btn ghost sm" data-a="openDay" data-v="${d.id}">View</button></div>`}).join('')}</div>`;
 }
-const PH={latch:['LATCHING TUBE','ph-latch','✔ Latched → start drilling'],drill:['DRILLING','ph-drill','✔ Run done → pull tube'],pull:['PULLING TUBE','ph-pull','✔ Tube out → finish run'],pause:['PAUSED','ph-pause','▶ Resume']};
+const PH={latch:['LATCHING TUBE','ph-latch','✔ Latched → start drilling'],drill:['DRILLING','ph-drill','✔ Run done → pull tube'],pull:['PULLING TUBE','ph-pull','✔ Tube out → finish run'],pause:['PAUSED','ph-pause','▶ Resume'],rod:['ADDING ROD','ph-rod','➕ Added rod +3 m → drill']};
 function vTimer(){
  const d=D();if(!d)return needDay();
  let h=hitchBar(d.date||workDate());
  if(!S.run){
-  const from=dayDepth(d),len=+S.settings.runLen||3;
+  const from=dayDepth(d),len=set6()?6:(+S.settings.runLen||3);
   h+=`<div class="card c"><h2>${len} m run timer</h2>
   <div class="mut">Current depth</div><div class="big amb" style="font-size:52px">${from==null?'—':fm(from)} m</div>
   <button class="btn huge grn" data-a="startRun">▶ START RUN<br><span style="font-size:17px">${from==null?'enter start depth':`${fm(from)} → ${fm(from+len)} m · latch timer starts`}</span></button>
   <button class="btn sm ${d.dirMode?'pur':'ghost'}" data-a="dirMode" style="margin-bottom:10px">🧭 Directional mode: ${d.dirMode?'ON – runs won\'t count':'OFF – regular coring'}</button>
-  <button class="btn ghost sm" data-a="editDepth">✎ Change start depth</button></div>`;
+  <button class="btn ghost sm" data-a="editDepth">✎ Change start depth</button>${barrelPick(set6())}</div>`;
  }else{
-  const r=S.run,s=r.segs[r.segs.length-1],pc=r.pieces[s.p],st=runStats(r);
-  let [lab,cls,nxt]=PH[s.t];
+  const r=S.run,s=r.segs[r.segs.length-1],pc=r.pieces[s.p],st=runStats(r),ph=sk(s),six=is6(r),first6=six&&ph==='drill'&&!hasRodSeg(r),second6=six&&ph==='drill'&&rodAdded(r),rev=six?rodEvents(r):[],lev=rev[rev.length-1],xtra=rev.length>1,moreRod=second6&&s.e==null&&!r.endEarly&&s.t==='drill';
+  let [lab,cls,nxt]=PH[ph];
   if(s.e!=null&&r.endEarly){lab='RUN ENDED – ENTER DEPTH';cls='ph-pull';nxt='✔ Enter depth → save run'}
-  else if(s.t==='pull'&&pc.blocked){lab='PULLING BLOCKED TUBE';cls='ph-blk';nxt='✔ Tube out → re-run rest of the '+fm(r.target-r.from)+' m'}
+  else if(s.t==='pull'&&pc.blocked){lab='PULLING BLOCKED TUBE';cls='ph-blk';nxt=is6(r)&&pc.to!=null?'✔ Tube out → re-run from '+fm(pc.to)+' m':'✔ Tube out → re-run rest of the '+fm(r.target-r.from)+' m'} /* r3 R2-4: 6 m runs name the block depth; 3 m unchanged */
   else if(s.t==='pull'&&s.e!=null){lab='TUBE OUT – ENTER DEPTH';nxt='✔ Enter depth → save run'}
-  else if(s.t==='pull')nxt='✔ Tube out → done '+fm(r.target-r.from)+' m';
+  else if(s.t==='pull')nxt='✔ Tube out → done '+fm(runDefTo(r)-r.from)+' m';
+  else if(first6&&s.e==null){if(r.pieces.length===1)lab='DRILLING · FIRST 3 M';nxt=r.pieces.length===1?'✔ First 3 m drilled → add rod':'✔ Drilled → add rod'}
+  else if(second6&&s.e==null&&xtra){if(lev.p===s.p)lab=`DRILLING · ROD ${rev.length} +${lev.rl} M` /* r3 R2-3: fits one line */}
+  else if(second6&&s.e==null&&r.segs.some(x=>sk(x)==='rod'&&x.p===s.p))lab='DRILLING · SECOND 3 M';
+  else if(ph==='rod'&&s.e==null&&xtra){lab=`ADDING ROD ${rev.length} · ${lev.rl} M`;nxt=`➕ Added rod +${lev.rl} m → drill`}
+  const xUndo=xtra&&extraUndoOk(r);const rodBk=xUndo||ph==='rod'&&s.e==null&&(()=>{const pv=r.segs[r.segs.length-2];return !!pv&&sk(pv)==='drill'&&pv.p===s.p&&pv.e===s.s})();
   h+=`<div class="card run-live${s.t==='pause'?' run-paused':''}">
    <div class="phase ${cls}">${lab}</div>
    <button class="btn sm ${r.dir?'pur':'ghost'}" data-a="dirRun" style="margin-bottom:6px">🧭 ${r.dir?'DIRECTIONAL run (doesn\'t count)':'Regular run (counts)'} · tap to switch</button>
-   <div class="c mut">${fm(pc.from)} → ${fm(r.target)} m${r.pieces.length>1?` · <span class="red">re-run #${r.pieces.length} after block</span>`:''}</div>
+   <div class="c mut">${fm(pc.from)} → ${fm(r.target)} m${six?`${r.pieces.length>1?'':' · '}<b id="run6">${r.pieces.length>1?'':'6 m barrel'}${ph==='rod'&&xtra?` · rod ${rev.length} +${lev.rl}`:rodAdded(r)?(rev.filter(e=>e.done).length>1?` · ${rev.filter(e=>e.done).length} rods`:' · rod added'):ph==='rod'?' · adding rod':' · rod at '+fm(r2(r.from+ROD6))+' m'}</b>`:''}${r.pieces.length>1?` · <span class="red">re-run #${r.pieces.length}${six?'':' after block'}</span>`:''}</div>
    <div class="big" id="segT">${fdur(s.t==='pause'&&s.e==null?st.total:(s.e||Date.now())-s.s)}</div>
    <div class="c mut sm">${s.t==='pause'?'elapsed (pauses not counted)':'this step'} · started ${hm(s.t==='pause'?(r.segs[r.segs.length-2]||s).s:s.s)}</div>
-   <div class="segs">
-    <div class="tap${s.t==='latch'?' act':''}" data-a="tileFix" data-v="latch" id="tileLatch" role="button">Latch<b>${fdur(st.latch)}</b></div><!-- == v6.7 RPM: tiles tappable -->
-    <div class="tap${s.t==='drill'?' act':''}" data-a="tileFix" data-v="drill" id="tileDrill" role="button">Drill<b>${fdur(st.drill)}</b></div>
-    <div class="tap${s.t==='pull'?' act':''}" data-a="tileFix" data-v="pull" id="tilePull" role="button">Pull<b>${fdur(st.pull)}</b></div>
+   <div class="segs${six?' s5':''}">
+    <div class="tap${ph==='latch'?' act':''}" data-a="tileFix" data-v="latch" id="tileLatch" role="button">Latch<b>${fdur(st.latch)}</b></div><!-- == v6.7 RPM: tiles tappable -->
+    <div class="tap${ph==='drill'?' act':''}" data-a="tileFix" data-v="drill" id="tileDrill" role="button">Drill<b>${fdur(st.drill)}</b></div>
+    ${six?`<div class="tap${ph==='rod'?' act':''}" data-a="tileFix" data-v="rod" id="tileRod" role="button">Rod<b>${fdur(st.rod||0)}</b></div>
+    `:''}<div class="tap${ph==='pull'?' act':''}" data-a="tileFix" data-v="pull" id="tilePull" role="button">Pull<b>${fdur(st.pull)}</b></div>
     <div>Total<b class="amb">${fdur(st.total)}</b></div>
    </div>
-   <div class="c mut sm" id="tileHint">✎ Tap Latch, Drill or Pull to set its real time</div><!-- == v6.7 RPM -->
+   <div class="c mut sm" id="tileHint">✎ Tap Latch, Drill${six?', Rod':''} or Pull to set its real time</div><!-- == v6.7 RPM -->
    ${st.pause?`<div class="c mut sm${s.t==='pause'?' red':''}">${s.t==='pause'?'⏸ PAUSED · ':''}Paused time (not counted): ${fdur(st.pause)}</div>`:''}
    ${r.pieces.filter(p=>p.blocked).map(p=>`<div class="warn">⛔ Blocked @ ${fm(p.to)} m (from ${fm(p.from)})${p.note?' – '+esc(p.note):''}</div>`).join('')}
-   <button class="btn huge grn" data-a="next">${nxt}</button>
+   <button class="btn huge grn" data-a="next">${nxt}</button>${first6&&s.e==null?`<button class="btn ghost glove" data-a="pullNoRod" id="pullNoRod" style="margin-top:34px">✔ Run done at ${fm(runDefTo(r))} m → pull tube (no rod)</button>`:''}${rodBk&&!moreRod?`<button class="btn ghost glove" data-a="rodUndo" id="rodUndo" style="margin-top:34px">${xtra?`↩ Undo rod ${rev.length} (+${lev.rl} m)`:'↩ Undo – still drilling the first 3 m'}</button>`:''}
    <div class="row">
-    ${s.t!=='pause'&&!pc.blocked&&s.e==null?`<button class="btn red glove" data-a="block">⛔ BLOCKED</button>`:''}
+    ${s.t!=='pause'&&ph!=='rod'&&!pc.blocked&&s.e==null?`<button class="btn red glove" data-a="block">⛔ BLOCKED</button>`:''}
     ${s.t!=='pause'&&s.e==null?`<button class="btn ghost glove" data-a="pause">⏸ Pause</button>`:''}
-   </div>
+   </div>${moreRod?`<div class="row" id="rodOpts" style="margin-top:2px"><button class="btn teal glove" data-a="addRod" data-v="3" id="addRod3" aria-label="Add another 3 m rod">➕ 3 m rod</button><button class="btn teal glove" data-a="addRod" data-v="6" id="addRod6" aria-label="Add a 6 m rod">➕ 6 m rod</button></div>`:''}
    ${hasLiveBreakdown()?'':`<button class="btn red glove" data-a="breakdown">💥 BREAKDOWN</button>`}
    ${runPhase(r,Date.now())?`<button class="btn blu glove" data-a="fixRun" id="fixRunBtn">✎ Fix: it really ended after…</button>`:''}
-   <div class="row"><button class="btn ghost glove" data-a="editRun">✎ Depths</button><button class="btn ghost glove" data-a="endEarly">⏹ End run here</button><button class="btn ghost glove" data-a="cancelRun">✖ Cancel</button></div>
+   <div class="row"><button class="btn ghost glove" data-a="editRun">✎ Depths</button><button class="btn ghost glove" data-a="endEarly">⏹ End run here</button><button class="btn ghost glove" data-a="cancelRun">✖ Cancel</button></div>${canSwitch(r)?barrelPick(six):''}
   </div>`;
  }
  h+=runningActsCard();
@@ -934,12 +1011,20 @@ function vTimer(){
  if(runs.length){const sx=stats([d]);
   h+=`<div class="card"><h2>This shift's runs (${runs.length})</h2>
   <div class="kv"><span>Metres (counted · directional)</span><b>${fm(mineCalc(d).reg)} m · ${fm(mineCalc(d).dirRunM)} m</b></div>
-  <div class="kv"><span>Avg per full run</span><b>${fdur(sx.avg)}</b></div>
-  <div class="kv"><span>Avg latch / drill / pull</span><b>${fdur(sx.latch)} / ${fdur(sx.drill)} / ${fdur(sx.pull)}</b></div>
+  ${avgKv(sx,`<div class="kv"><span>Avg per full run</span><b>${fdur(sx.avg)}</b></div>`)}
+  <div class="kv"><span>Avg latch / drill / pull</span><b>${fdur(sx.latch)} / ${fdur(sx.drill)} / ${fdur(sx.pull)}</b></div>${rodKv(sx)}
   ${runs.slice().reverse().map((r,i)=>runLi(r,runs.length-i,d)).join('')}</div>`}
  return h;
 }
-function runLi(r,n,d,ro){const st=runStats(r);return `<div class="li"><div class="x"><b>#${n} ${fm(r.from)} → ${fm(r.to)} m <span class="amb">${fdur(st.total)}</span>${st.blocks?` <span class="pill red">⛔${st.blocks}</span>`:''}${r.dir?' <span class="pill" style="color:var(--pur)">DIR</span>':''}${r.noDepth&&r.from==null?' <span class="pill red">no depth – tap ✎</span>':''}</b><span class="mut sm">${hm(r.segs[0].s)} · ${ro?`L ${fdur(st.latch)} · D ${fdur(st.drill)} · P ${fdur(st.pull)}`:['latch','drill','pull'].map(k=>`<button class="chip tchip" data-a="tileFix" data-v="${k}" data-r="${esc(r.id)}" data-d="${esc(d.id)}">${k[0].toUpperCase()} ${fdur(st[k])}</button>`).join(' · ')/* == v6.7 RPM: L / D / P tappable */}${st.pause?' · paused '+fdur(st.pause):''}${trimNote(r.notes)?' · “'+esc(r.notes)+'”':''}${(r.pieces||[]).filter(p=>p.blocked&&trimNote(p.note)).map(p=>' · ⛔ '+fm(p.to)+'m “'+esc(p.note)+'”').join('')}</span></div>${ro?'':`<button class="btn ghost sm" data-a="editDoneRun" data-v="${r.id}" data-d="${d.id}">✎</button>`}</div>`}
+// == v7.0: 3 m / 6 m barrel picker (big glove buttons) and the avg rod-add line (only when a run has a rod step)
+function barrelPick(six){const l3=fm(+S.settings.runLen||3);return `<div class="mut sm c" style="margin-top:10px">Core barrel</div><div class="row" id="barrelPick"><button class="btn glove ${six?'ghost':'blu'}" data-a="barrel" data-v="3" id="barrel3" aria-pressed="${!six}">${l3} m barrel</button><button class="btn glove ${six?'blu':'ghost'}" data-a="barrel" data-v="6" id="barrel6" aria-pressed="${six}">6 m barrel</button></div>`}
+// r1: with 6 m runs in the data, "Avg per full run" / "Runs · avg · best · worst" are shown per barrel (old data: the original lines, unchanged)
+const fd1=x=>x.nFull?fdur(x.avg):'—';
+function avgKv(sx,orig){const b=sx.by;if(!b)return orig;return `<div class="kv" id="avg3"><span>Avg per full 3 m run</span><b>${fd1(b.b3)}</b></div><div class="kv" id="avg6"><span>Avg per full 6 m run</span><b>${fd1(b.b6)}</b></div>${b.b6.mx?`<div class="kv" id="avg6m"><span>6 m barrel, time per metre (incl. ${b.b6.mx} run${b.b6.mx>1?'s':''} with extra rods)</span><b>${fdur(b.b6.perM)}/m</b></div>`:''}`}
+function rodKv(sx){return sx.rod!=null?`<div class="kv" id="avgRod"><span>Avg rod add (6 m runs)</span><b>${fdur(sx.rod)}</b></div>`:''}
+// v7.0 r2: a run with extra rods lists each rod (its length, and its own time when no time was typed)
+function rodList(r){const ev=rodEvents(r);if(ev.length<2)return '';const ty=r.ov&&(r.ov.rod!=null||r.ov.drill!=null);return ` · <span class="rodl">${ev.length} rods: ${ev.map(e=>'+'+e.rl+' m'+(ty?'':' '+fdur(rodMs(r,e)))).join(', ')}</span>`}
+function runLi(r,n,d,ro){const st=runStats(r);return `<div class="li"><div class="x"><b>#${n} ${fm(r.from)} → ${fm(r.to)} m <span class="amb">${fdur(st.total)}</span>${st.blocks?` <span class="pill red">⛔${st.blocks}</span>`:''}${r.dir?' <span class="pill" style="color:var(--pur)">DIR</span>':''}${is6(r)?' <span class="pill" style="color:#5eead4">6 m</span>':''}${r.noDepth&&r.from==null?' <span class="pill red">no depth – tap ✎</span>':''}</b><span class="mut sm">${hm(r.segs[0].s)} · ${ro?`L ${fdur(st.latch)} · D ${fdur(st.drill)} · P ${fdur(st.pull)}`:['latch','drill','pull'].map(k=>`<button class="chip tchip" data-a="tileFix" data-v="${k}" data-r="${esc(r.id)}" data-d="${esc(d.id)}">${k[0].toUpperCase()} ${fdur(st[k])}</button>`).join(' · ')/* == v6.7 RPM: L / D / P tappable */}${st.rod==null?'':ro?` · R ${fdur(st.rod)}`:` · <button class="chip tchip" data-a="tileFix" data-v="rod" data-r="${esc(r.id)}" data-d="${esc(d.id)}">R ${fdur(st.rod)}</button>`/* == v7.0 rod add */}${rodList(r)}${st.pause?' · paused '+fdur(st.pause):''}${trimNote(r.notes)?' · “'+esc(r.notes)+'”':''}${(r.pieces||[]).filter(p=>p.blocked&&trimNote(p.note)).map(p=>' · ⛔ '+fm(p.to)+'m “'+esc(p.note)+'”').join('')}</span></div>${ro?'':`<button class="btn ghost sm" data-a="editDoneRun" data-v="${r.id}" data-d="${d.id}">✎</button>`}</div>`}
 const waterLive=()=>runningActs().some(({a})=>a.type==='water');
 // v6.1: its own card under the run controls (never next to start / stop / pause)
 function waterCard(){return waterLive()?'':`<div class="card" id="waterCard"><button class="btn blu glove" data-a="water" id="waterBtn" style="margin:0">⏳ WAITING FOR WATER</button><p class="mut sm" style="margin:6px 0 0">Times the wait for the water tanks. A running core run is paused and resumes when you stop.</p></div>`}
@@ -1035,8 +1120,8 @@ function vDayDetail(d){
   ${mineCalc(d).noFtAsk?`<div class="warn">⚠ Extra Total unconfirmed (counted in full). Open to edit and answer on the Shift tab.</div>`:''}
   ${sumKv(mineCalc(d),'dd')}
   <div class="kv"><span>Depth</span><b>${fm(d.startDepth)} → ${fm(dayDepth(d))} m</b></div>
-  <div class="kv"><span>Runs · avg · best · worst</span><b>${sx.n} · ${fdur(sx.avg)} · ${fdur(sx.best)} · ${fdur(sx.worst)}</b></div>
-  <div class="kv"><span>Avg latch / drill / pull</span><b>${fdur(sx.latch)} / ${fdur(sx.drill)} / ${fdur(sx.pull)}</b></div>
+  ${sx.by?`<div class="kv"><span>Runs</span><b>${sx.n}</b></div><div class="kv" id="ddBy3"><span>Full 3 m runs · avg · best · worst</span><b>${sx.by.b3.nFull} · ${fd1(sx.by.b3)} · ${sx.by.b3.nFull?fdur(sx.by.b3.best):'—'} · ${sx.by.b3.nFull?fdur(sx.by.b3.worst):'—'}</b></div><div class="kv" id="ddBy6"><span>Full 6 m runs · avg · best · worst</span><b>${sx.by.b6.nFull} · ${fd1(sx.by.b6)} · ${sx.by.b6.nFull?fdur(sx.by.b6.best):'—'} · ${sx.by.b6.nFull?fdur(sx.by.b6.worst):'—'}</b></div>`:`<div class="kv"><span>Runs · avg · best · worst</span><b>${sx.n} · ${fdur(sx.avg)} · ${fdur(sx.best)} · ${fdur(sx.worst)}</b></div>`}
+  <div class="kv"><span>Avg latch / drill / pull</span><b>${fdur(sx.latch)} / ${fdur(sx.drill)} / ${fdur(sx.pull)}</b></div>${rodKv(sx)}
   <div class="row noprint" style="margin-top:10px">${d.id!==S.cur?`<button class="btn" data-a="makeCur" data-v="${d.id}">Open to edit</button>`:''}<button class="btn red" data-a="delDay" data-v="${d.id}">🗑 Delete day</button></div>
  </div>
  <div class="card"><h2>${crossLabel(d)} (cross shift)</h2>
@@ -1058,7 +1143,7 @@ function aggCard(title,days,nav){
   <h3>My shifts</h3>
   ${sumKv({drill:o.coredM,dir:o.dir,cred:o.cred,counted:o.counted,dirM:o.dirM,reamAdd:o.reamAdd},'a')}
   <div class="kv"><span>Runs (directional) · blocks</span><b>${o.runs} (${o.dirRuns}) · ${o.blocks}</b></div>
-  <div class="kv"><span>Avg per full run</span><b>${fdur(sx.avg)}</b></div>
+  ${avgKv(sx,`<div class="kv"><span>Avg per full run</span><b>${fdur(sx.avg)}</b></div>`)}
   <div class="kv"><span>Rod trips (rods)</span><b>${o.rodPulls} (${o.rods})</b></div>
   <div class="kv"><span>Tests</span><b>${o.tests}</b></div>
   <div class="kv"><span>Bit / shell changes</span><b>${o.bitCh}</b></div>
@@ -1089,12 +1174,16 @@ function vTotals(){
  const sx=stats(scopeDays);
  h+=`<div class="card"><h2>Run stats</h2>
   <div class="row noprint" style="margin-bottom:8px">${[['period','Period'],['hitch','Hitch'],['all','All time']].map(([k,l])=>`<button class="btn sm ${statScope===k?'':'ghost'}" data-a="scope" data-v="${k}">${l}</button>`).join('')}</div>
-  <div class="kv"><span>Runs (full ${S.settings.runLen} m)</span><b>${sx.n} (${sx.nFull})</b></div>
+  ${sx.by?`<div class="kv"><span>Runs (full ${S.settings.runLen} m / full 6 m)</span><b>${sx.n} (${sx.by.b3.nFull} / ${sx.by.b6.nFull})</b></div>
+  <div class="kv" id="tAvg3"><span>Avg time per full ${S.settings.runLen} m run</span><b class="amb">${fd1(sx.by.b3)}</b></div>
+  <div class="kv"><span>Best / worst (${S.settings.runLen} m)</span><b><span class="grn">${sx.by.b3.nFull?fdur(sx.by.b3.best):'—'}</span> / <span class="red">${sx.by.b3.nFull?fdur(sx.by.b3.worst):'—'}</span></b></div>
+  <div class="kv" id="tAvg6"><span>Avg time per full 6 m run</span><b class="amb">${fd1(sx.by.b6)}</b></div>
+  <div class="kv"><span>Best / worst (6 m)</span><b><span class="grn">${sx.by.b6.nFull?fdur(sx.by.b6.best):'—'}</span> / <span class="red">${sx.by.b6.nFull?fdur(sx.by.b6.worst):'—'}</span></b></div>`:`<div class="kv"><span>Runs (full ${S.settings.runLen} m)</span><b>${sx.n} (${sx.nFull})</b></div>
   <div class="kv"><span>Avg time per full run</span><b class="amb">${fdur(sx.avg)}</b></div>
-  <div class="kv"><span>Best / worst</span><b><span class="grn">${fdur(sx.best)}</span> / <span class="red">${fdur(sx.worst)}</span></b></div>
+  <div class="kv"><span>Best / worst</span><b><span class="grn">${fdur(sx.best)}</span> / <span class="red">${fdur(sx.worst)}</span></b></div>`}
   <div class="kv"><span>Avg latch</span><b>${fdur(sx.latch)}</b></div>
   <div class="kv"><span>Avg drilling</span><b>${fdur(sx.drill)}</b></div>
-  <div class="kv"><span>Avg pulling tube</span><b>${fdur(sx.pull)}</b></div>
+  <div class="kv"><span>Avg pulling tube</span><b>${fdur(sx.pull)}</b></div>${rodKv(sx)}
   <div class="kv"><span>Time per metre</span><b>${fdur(sx.perM)}</b></div>
   <div class="kv"><span>Penetration (drilling only)</span><b>${fm(sx.pen)} m/h</b></div>
   <div class="kv"><span>Avg metres per shift</span><b>${fm(sx.mShift)} m</b></div>
@@ -1143,13 +1232,13 @@ function vSettings(){
  ${undoCards()}
  <div class="row"><button class="btn ghost sm" data-a="csv" data-v="days">CSV days</button><button class="btn ghost sm" data-a="csv" data-v="runs">CSV runs</button><button class="btn ghost sm" data-a="csv" data-v="acts">CSV activities</button></div>
  <button class="btn red" data-a="wipe" style="margin-top:14px">Delete ALL data</button>
- <p class="mut sm c" id="appVer" style="margin:16px 0 0">Drill Tracker v6.9</p></div>`;
+ <p class="mut sm c" id="appVer" style="margin:16px 0 0">Drill Tracker v7.0</p></div>`;
 }
 /* ===== Actions ===== */
 function curSeg(){return S.run.segs[S.run.segs.length-1]}
-function openSeg(t,p,ts){S.run.segs.push({t,p,s:ts,e:null})}
-function pauseRun(ts=Date.now()){if(!S.run)return false;const s=curSeg();if(s.t==='pause'||s.e!=null)return false;s.e=ts;S.run.resume=s.t;openSeg('pause',s.p,ts);return true}
-function resumeRun(ts=Date.now()){if(!S.run)return;const s=curSeg();if(s.t!=='pause'||s.e!=null)return;s.e=ts;openSeg(S.run.resume||'drill',s.p,ts)}
+function openSeg(t,p,ts){S.run.segs.push(mkSeg(t,p,ts,null))} // v7.0: 'rod' = a Drill seg with rod:1
+function pauseRun(ts=Date.now()){if(!S.run)return false;const s=curSeg();if(s.t==='pause'||s.e!=null)return false;s.e=ts;setResume(S.run,sk(s));openSeg('pause',s.p,ts);return true}
+function resumeRun(ts=Date.now()){if(!S.run)return;const s=curSeg();if(s.t!=='pause'||s.e!=null)return;s.e=ts;openSeg(getResume(S.run),s.p,ts);delete S.run.resumeRod;if(is6(S.run))delete S.run.resume} // r1: a 6 m run drops both after resuming (3 m runs keep v6.9's byte-for-byte behaviour)
 // v6.1 QA4/5: who is holding a pause is a SET. S.run.holds = ids of live timers holding the run paused; x.pausedBy = ids holding timer x paused.
 // The run / timer only resumes when its set is empty, so with Breakdown + Water overlapping, stopping one hands the pause to the one still running.
 // A pause the user made by hand (empty set) is never taken over or resumed by a timer.
@@ -1169,7 +1258,7 @@ function releaseActs(a,ts){runningActs().forEach(({a:x})=>{if(x.id===a.id)return
 function releaseAll(a,ts){releaseActs(a,ts);releaseRun(a,ts);a.pausedBy=[]}
 const holdNames=ids=>(ids||[]).map(id=>{const f=runningActs().find(x=>x.a.id===id);return f?(ACTS[f.a.type]?.n||f.a.type):null}).filter(Boolean).join(' + ');
 function armBreakdown(a,ts=Date.now()){holdActs(a,ts);holdRun(a,ts)}
-function startRunAt(from,ts=Date.now(),day){const d=day||D();S.run={id:uid(),dayId:d.id,dir:!!d.dirMode,bitId:(d.bitId!=null&&String(d.bitId).trim())?String(d.bitId).trim():null,from,target:r2(from+(+S.settings.runLen||3)),pieces:[{from,to:null,blocked:false}],pauses:[],segs:[{t:'latch',p:0,s:ts,e:null}],holds:[]};if(d.startDepth==null)d.startDepth=from} // v6.2: holds:[] = the load-time default
+function startRunAt(from,ts=Date.now(),day){const d=day||D();S.run={id:uid(),dayId:d.id,dir:!!d.dirMode,bitId:(d.bitId!=null&&String(d.bitId).trim())?String(d.bitId).trim():null,from,target:r2(from+(set6()?6:(+S.settings.runLen||3))),pieces:[{from,to:null,blocked:false}],pauses:[],segs:[{t:'latch',p:0,s:ts,e:null}],holds:[]};if(set6())S.run.bl=6;if(d.startDepth==null)d.startDepth=from} // v6.2: holds:[] = the load-time default
 function newDayObj(){
  const last=lastDay();const date=workDate();const defShift=schedType(date);const lc=Array.isArray(S.settings.lastCrew)?S.settings.lastCrew:[];
  const d={id:uid(),date,shift:defShift,job:last?.job||'',hole:last?.hole||'',size:last?.size||S.settings.size,driller:S.settings.driller,helper:lc[0]||last?.helper||'',helper2:lc[1]||'',drillType:String(last?.drillType||S.settings.drillType||'A5'),drillNumber:String(last?.drillNumber||S.settings.drillNumber||''),bitId:last?.bitId??null,rodCounts:[],backfilled:false,endedAt:null,bfHours:null,
@@ -1207,12 +1296,14 @@ const A={
  async next(){buzz();const ts=Date.now(),r=S.run;if(!r)return;const s=curSeg();
   if(s.e!=null&&!(s.t==='pull'&&r.pieces[s.p]&&r.pieces[s.p].blocked))return finishRun(s.e,!!r.endEarly); // run end already frozen: just ask for the depth
   if(s.t==='pause'){const hn=r.holds&&r.holds.length?holdNames(r.holds):'';if(hn){toast(`Run is paused while ${hn} is running – stop that first`,true);return}resumeRun(ts)}
-  else if(s.t==='latch'){s.e=ts;openSeg('drill',s.p,ts)}
-  else if(s.t==='drill'){s.e=ts;openSeg('pull',s.p,ts)}
+  else if(sk(s)==='latch'){s.e=ts;openSeg('drill',s.p,ts)}
+  else if(sk(s)==='drill'){s.e=ts;openSeg(nextPh(r,'drill'),s.p,ts)} // v7.0: 6 m before the rod → Adding rod; else Pull
+  else if(sk(s)==='rod'){s.e=ts;openSeg('drill',s.p,ts)} // v7.0: ➕ Added rod +3 m → second Drill
   else if(s.t==='pull'){const pc=r.pieces[s.p];if(pc.blocked){if(s.e==null)s.e=ts;r.pieces.push({from:pc.to,to:null,blocked:false});openSeg('latch',s.p+1,ts)}
    else{if(s.e==null){s.e=ts;save();render()} return finishRun(s.e,false)}} // v5: tube-out time is kept even if the depth form is cancelled
   save();render()},
  async block(){buzz();const ts=Date.now(),r=S.run;if(!r)return;const s=curSeg(),pc=r.pieces[s.p];if(s.e!=null){toast('Tube is out – enter the depth to save the run');return}
+  if(sk(s)==='rod'){toast('Adding a rod – tap ➕ Added rod first',true);return}
   const v=await ask('⛔ Blocked',[{k:'d',l:'Depth reached when blocked (m)',t:'num'},{k:'n',l:'Note (optional)',t:'text'}],{ok:'Log block → pull tube',msg:`Run ${fm(pc.from)} → ${fm(r.target)} m. Timing keeps going.`});
   if(!v)return;if(v.d==null){toast('Enter the block depth');return}
   pc.to=v.d;pc.blocked=true;pc.bt=ts;pc.note=v.n||'';if(s.t!=='pull'){s.e=ts;openSeg('pull',s.p,ts)}
@@ -1235,6 +1326,17 @@ const A={
   armBreakdown(a,ts);d.acts.push(a);save();render()},
  dirMode(){const d=D();if(!d)return;d.dirMode=!d.dirMode;if(S.run&&S.run.dayId===d.id)S.run.dir=d.dirMode;save();render();toast(d.dirMode?'Directional mode ON – runs won\'t count':'Directional mode OFF')},
  dirRun(){if(!S.run)return;S.run.dir=!S.run.dir;save();render()},
+ // == v7.0 6 m barrel
+ barrel(el){buzz();const six=+el.dataset.v===6,r=S.run;
+  if(r){if(!canSwitch(r)){toast('The barrel can only be changed before the rod is added',true);return}const old=runLenOf(r);if(six)r.bl=6;else delete r.bl;const nl=runLenOf(r);if(r.target===r2(r.from+old))r.target=r2(r.from+nl)}
+  if(six)S.settings.barrel6=true;else delete S.settings.barrel6;save();render();toast(six?'6 m barrel – add a rod after the first 3 m':fm(+S.settings.runLen||3)+' m barrel')},
+ pullNoRod(){buzz();const r=S.run;if(!r)return;const s=curSeg(),ts=Date.now();if(!(is6(r)&&sk(s)==='drill'&&!hasRodSeg(r)&&s.e==null))return;s.e=ts;openSeg('pull',s.p,ts);save();render()},
+ addRod(el){buzz();const r=S.run;if(!r)return;const s=curSeg(),ts=Date.now(),rl=+el.dataset.v===6?6:ROD6;if(!(is6(r)&&sk(s)==='drill'&&s.t==='drill'&&s.e==null&&!r.endEarly&&rodAdded(r)))return;
+  s.e=ts;openSeg('rod',s.p,ts);if(rl===6)curSeg().rl=6;r.target=r2(r.target+rl);save();render();toast(`➕ Adding a ${rl} m rod – tap when it's on`)}, // v7.0 r2: extra rod, target +3 / +6
+ rodUndo(){buzz();const r=S.run;if(!r)return;const s=curSeg(),pv=r.segs[r.segs.length-2];
+  if(rodEvents(r).length>1){if(!extraUndoOk(r))return;const ok=extraUndo(r);save();render();toast(ok?'↩ No extra rod – '+(s.t==='pause'?'still paused, resumes drilling':'still drilling'):'Can\'t undo here – use ✎ Depths to fix the target',true);return} // r3 R2-2
+  if(sk(s)!=='rod'||s.e!=null)return;
+  if(!pv||sk(pv)!=='drill'||pv.p!==s.p||pv.e!==s.s){toast('Can\'t undo here – use ✎ Fix instead',true);return}const ev=rodEvents(r),le=ev[ev.length-1],x=ev.length>1;r.segs.pop();pv.e=null;if(x)r.target=r2(r.target-le.rl);save();render();toast(x?'↩ No extra rod – still drilling':'↩ Back to drilling the first 3 m')},
  endEarly(){const r=S.run;if(!r)return;const s=curSeg();if(s.e==null){s.e=Date.now();r.endEarly=true;save();render()}return finishRun(s.e,true)}, // v5: end time frozen at the tap, kept if the form is cancelled
  async cancelRun(){if(await confirmBox('Cancel this run? Its times are thrown away.','Yes, cancel run')){const d=S.days[S.run.dayId];if(d&&S.run.pieces.some(p=>p.blocked))d.curDepth=S.run.from;S.run=null;save()}render()},
  async editRun(){const r=S.run,last=r.pieces[r.pieces.length-1];
@@ -1243,11 +1345,11 @@ const A={
   const v=await ask('Edit run depths',f);if(!v)return;if(v.from!=null){r.from=v.from;r.pieces[0].from=v.from}if(v.target!=null)r.target=v.target;if(v.notes!=null)r.notes=v.notes;
   if(r.pieces.length>1&&v.pf!=null){last.from=v.pf;r.pieces[r.pieces.length-2].to=v.pf}save();render()},
  async editDoneRun(el){const d=S.days[el.dataset.d],r=d&&d.runs.find(x=>x.id===el.dataset.v);if(!r)return;const st=runStats(r);
-  const v=await ask('Edit run',[{k:'from',l:'From (m)',t:'num',v:r.from},{k:'to',l:'To (m)',t:'num',v:r.to},{k:'latch',l:'Latch time (m:ss)',t:'text',v:mmss(st.latch)},{k:'drill',l:'Drilling time (m:ss)',t:'text',v:mmss(st.drill)},{k:'pull',l:'Pull time (m:ss)',t:'text',v:mmss(st.pull)},{k:'notes',l:'Notes',t:'text',v:r.notes||''},{k:'dir',l:'Directional run (doesn\'t count)',t:'check',v:!!r.dir},{k:'del',l:'Delete this run',t:'check'}],{focus:false});
+  const v=await ask('Edit run',[{k:'from',l:'From (m)',t:'num',v:r.from},{k:'to',l:'To (m)',t:'num',v:r.to},{k:'latch',l:'Latch time (m:ss)',t:'text',v:mmss(st.latch)},{k:'drill',l:'Drilling time (m:ss)',t:'text',v:mmss(st.drill)},{k:'pull',l:'Pull time (m:ss)',t:'text',v:mmss(st.pull)},...(st.rod!=null?[{k:'rod',l:'Rod add time (m:ss)',t:'text',v:mmss(st.rod)}]:[]),{k:'notes',l:'Notes',t:'text',v:r.notes||''},{k:'dir',l:'Directional run (doesn\'t count)',t:'check',v:!!r.dir},{k:'del',l:'Delete this run',t:'check'}],{focus:false});
   if(!v)return;
   if(v.del){if(await confirmBox('Delete this run?')){d.runs=d.runs.filter(x=>x!==r);save()}render();return}
-  r.dir=!!v.dir;r.from=v.from??r.from;r.to=v.to??r.to;if(r.from!=null&&r.to!=null){delete r.noDepth;if(r.target==null)r.target=r.to}r.notes=v.notes||'';r.pieces[0].from=r.from;r.pieces[r.pieces.length-1].to=r.to;r.ov=r.ov||{};
-  ['latch','drill','pull'].forEach(k=>{const ms=pmmss(v[k]);if(ms!=null&&Math.abs(ms-st[k])>=1000)r.ov[k]=ms});
+  const wasND=!!r.noDepth&&r.from==null;r.dir=!!v.dir;r.from=v.from??r.from;r.to=v.to??r.to;if(r.from!=null&&r.to!=null){delete r.noDepth;if(wasND&&set6()&&!is6(r)&&r2(r.to-r.from)>(+S.settings.runLen||3)+1e-9){r.bl=6;r.blE=1} /* r2 (R1-1): same rule as Shorten, only for a run that had no depths; r3: blE marks it */else if(r.blE&&r.from!=null&&r.to!=null){if(r2(r.to-r.from)>(+S.settings.runLen||3)+1e-9)r.bl=6;else delete r.bl} /* r3 (R2-5): a later edit re-checks the tag, only for runs tagged by that rule */if(r.target==null)r.target=r.to}r.notes=v.notes||'';r.pieces[0].from=r.from;r.pieces[r.pieces.length-1].to=r.to;r.ov=r.ov||{};
+  {const ch={};['latch','drill','pull','rod'].forEach(k=>{if(!(k in v))return;const ms=pmmss(v[k]);if(ms!=null&&Math.abs(ms-st[k])>=1000)ch[k]=ms});ovSet(r,ch,st)} // v7.0 r1: rod-step runs keep ov.drill = drill + rod for v6.9
   if(d.runs[d.runs.length-1]===r)d.curDepth=r.to;save();render()},
  async startAct(el){buzz();const type=el.dataset.v,def=ACTS[type];let d=D();if(!d)d=newDayObj();const cur=dayDepth(d);
   const fields=actFields(type,null,cur);fields.push({k:'notes',l:'Notes',t:'text'});
@@ -1358,7 +1460,8 @@ const A={
   if(k==='days'){rows=[['date','shift','job','hole','size','driller','covered','helper','start_m','end_m','drilled_counts_m','my_dir_h','my_dir_credit_m','counted_total_m','my_dir_metres_not_counted',...BUCKETS.map(b=>b+' h'),'total_h','cross_driller','cross_helper','cross_from','cross_to','cross_m','cross_rodpull','cross_rods','cross_dir_h','cross_dir_credit_m','cross_counted_total_m','cross_dir_from','cross_dir_to','cross_dir_metres_not_counted','consumables','comments','notes']];
    days.forEach(d=>{const c=dayCalc(d),x=d.cross||{};rows.push([d.date,d.shift,d.job,d.hole,d.size,d.driller,d.covered?'yes':'no',d.helper,d.startDepth,dayDepth(d),c.mine.drill,c.mine.dir,c.mine.cred,c.mine.counted,c.mine.dirM,...BUCKETS.map(b=>r2(c.B[b].h)),r2(c.total),x.driller,x.helper,x.from,x.to,crossM(x),x.rodpull?'yes':'no',x.rpCount,x.dir||0,(x.dir||0)*3,crossCalc(x).counted,x.dirFrom,x.dirTo,crossCalc(x).dirM,(d.cons||[]).map(q=>q.item+' x'+q.qty).join('; '),d.comments??buildComments(d),d.notes])})}
   else if(k==='runs'){rows=[['date','hole','run','directional','start_time','from_m','to_m','metres','blocks','block_depths','latch_s','drill_s','pull_s','paused_s','total_s','total_mm:ss','notes']];
-   days.forEach(d=>(d.runs||[]).forEach((r,i)=>{const s=runStats(r);rows.push([d.date,d.hole,i+1,r.dir?'yes':'no',new Date(r.segs[0].s).toLocaleString(),r.from,r.to,s.m,s.blocks,r.pieces.filter(p=>p.blocked).map(p=>p.to).join(' '),Math.round(s.latch/1000),Math.round(s.drill/1000),Math.round(s.pull/1000),Math.round(s.pause/1000),Math.round(s.total/1000),fdur(s.total),r.notes])}))}
+   const has6=days.some(d=>(d.runs||[]).some(r=>is6(r)||hasRodSeg(r)));if(has6)rows[0].push('barrel_m','rod_s');const hasX=days.some(d=>(d.runs||[]).some(r=>rodEvents(r).length>1));if(hasX)rows[0].push('rods_added'); // r2 // v7.0: the two extra columns only when a 6 m run is in the file (old files are unchanged)
+   days.forEach(d=>(d.runs||[]).forEach((r,i)=>{const s=runStats(r);rows.push([d.date,d.hole,i+1,r.dir?'yes':'no',new Date(r.segs[0].s).toLocaleString(),r.from,r.to,s.m,s.blocks,r.pieces.filter(p=>p.blocked).map(p=>p.to).join(' '),Math.round(s.latch/1000),Math.round(s.drill/1000),Math.round(s.pull/1000),Math.round(s.pause/1000),Math.round(s.total/1000),fdur(s.total),r.notes,...(has6?[is6(r)?6:'',s.rod!=null?Math.round(s.rod/1000):'']:[]),...(hasX?[rodEvents(r).length||'']:[])])}))}
   else{rows=[['date','hole','type','report_line','start','end','hours','from_m','to_m','depth_m','count','tool','desc','eos','notes']];
    days.forEach(d=>(d.acts||[]).forEach(a=>{const f=a.f||{};rows.push([d.date,d.hole,ACTS[a.type]?.n||a.type,S.settings.map[a.type],a.s?new Date(a.s).toLocaleString():'',a.e?new Date(a.e).toLocaleString():'',r2(actH(a)),f.from,f.to,f.depth,f.count,f.tool,f.desc,f.eos?'yes':'',a.notes])}))}
   download(`drill-${k}-${todayStr()}.csv`,csv(rows),'text/csv')},
@@ -1368,13 +1471,13 @@ async function finishRun(ts,early){
  const r=S.run;if(!r)return;const last=r.pieces[r.pieces.length-1];
  // Depth reached can't be above where this piece started (no negative metres); 0 m is allowed (v6.2 QA64-4, as in flagoff / End run here).
  // The refusal shows in the sheet only; it stays open until fixed or cancelled.
- let v,dTo=early?last.from:r.target,dNotes=r.notes||'',bad='';
+ let v,dTo=early?endDef(r,last):runDefTo(r),dNotes=r.notes||'',bad=''; // v7.0: a 6 m run ended before the rod defaults to from + 3 m
  for(;;){
   v=await ask(early?'End run here':'Run finished',[{k:'to',l:'Depth reached (m)',t:'num',v:dTo},{k:'notes',l:'Notes (optional)',t:'text',v:dNotes}],{ok:'Save run',msg:(bad?`<div class="warn" id="finBad">⚠ ${esc(bad)}</div>`:'')+`Run ${fm(r.from)} → ${fm(r.target)} m · ${fdur(runStats(r).total)}`,focus:false});
   if(!v||v.to==null)return;
   if(last.from!=null&&+v.to<+last.from-1e-9){bad=`Depth reached can't be less than ${fm(last.from)} m (where this piece started).`;dTo=v.to;dNotes=v.notes||'';continue} // v6.2 QA64-4: To = From (0 m) is allowed, like flagoff
   break}
- const s=curSeg();if(!s.e)s.e=ts;last.to=v.to;r.to=v.to;r.end=s.e;r.notes=v.notes||'';delete r.resume;delete r.endEarly;
+ const s=curSeg();if(!s.e)s.e=ts;last.to=v.to;r.to=v.to;r.end=s.e;r.notes=v.notes||'';clrResume(r);delete r.endEarly;
  const d=S.days[r.dayId]||D();d.runs.push(r);d.curDepth=v.to;S.run=null;
  if(S.settings.autoNext&&!early&&S.cur===d.id)startRunAt(v.to,Date.now()); // v4.1: stamp next run at modal confirm, like Start run
  save();render();toast(`Saved ${fm(r2(v.to-r.from))} m`);
@@ -1392,7 +1495,7 @@ async function finishRun(ts,early){
 const getFix=()=>{try{const u=JSON.parse(localStorage.getItem(FIX_KEY)||'null');return u&&typeof u==='object'&&u.dayId&&u.acts?u:null}catch(e){return null}};
 function clearFix(){try{localStorage.removeItem(FIX_KEY)}catch(e){}}
 const FIX_MIN=[1,2,3,4,5,10,15,20,30];
-const PHASE_N={latch:'Latching',drill:'Drilling',pull:'Pulling tube'},NEXT_PH={latch:'drill',drill:'pull'};
+const PHASE_N={latch:'Latching',drill:'Drilling',pull:'Pulling tube',rod:'Adding rod'},NEXT_PH={latch:'drill',drill:'pull'}; // v7.0: next phase = nextPh(r,t)
 const fixParse=t=>{t=String(t??'').trim().replace(',','.');if(!t)return null;let m=t.match(/^(\d+):(\d{1,2})$/);if(m)return(+m[1]*60+(+m[2]))*1000;m=t.match(/^-?\d+(\.\d+)?$/);return m?Math.round(+t*60000):NaN};
 const fixFmt=ms=>{const s=Math.round(ms/1000);return s%60?`${Math.floor(s/60)}:${pad(s%60)}`:String(s/60)};
 const fixDur=ms=>{const m=Math.round(ms/60000);return ms%60000&&ms<3600000?`${Math.floor(ms/60000)}:${pad(Math.round(ms%60000/1000))} min`:m>=60?`${Math.floor(m/60)} h ${m%60} min`:`${m} min`};
@@ -1406,13 +1509,13 @@ function actActive(a,now){return lineIv(actLine(a),now)}
 // the part of a timeline after T (cut at T); a live last piece stays live
 const lineRest=(ln,T)=>ln.filter(x=>x.e==null||x.e>T).map(x=>({k:x.k,s:Math.max(x.s,T),e:x.e})).filter(x=>x.e==null||x.e>x.s);
 const restPauses=rest=>rest.filter(x=>x.k==='p').map(x=>({s:x.s,e:x.e}));
-const restSegs=(rest,ph,p)=>rest.map(x=>({t:x.k==='a'?ph:'pause',p,s:x.s,e:x.e}));
+const restSegs=(rest,ph,p)=>rest.map(x=>x.k==='a'?mkSeg(ph,p,x.s,x.e):{t:'pause',p,s:x.s,e:x.e});
 const restTxt=rest=>{const ps=rest.filter(x=>x.k==='p');return ps.length?' · pause carried over: '+ps.map(x=>`${hm(x.s)}–${x.e==null?'now (still paused)':hm(x.e)}`).join(', '):''};
 // the current phase of the live run (a hand pause at the end is allowed; one held by a timer is not)
 function runPhase(r,now){const sg=r.segs;let k=sg.length-1;while(k>=0&&sg[k].t==='pause')k--;if(k<0)return null;const last=sg[k];
  if(k<sg.length-1){if(sg[sg.length-1].e!=null||(Array.isArray(r.holds)&&r.holds.length))return null}else if(last.e!=null)return null;
- let i=k;while(i>0&&(sg[i-1].t==='pause'||(sg[i-1].t===last.t&&sg[i-1].p===last.p)))i--;while(sg[i].t==='pause')i++;
- const line=sg.slice(i).map(x=>({k:x.t==='pause'?'p':'a',s:x.s,e:x.e}));return{t:last.t,p:last.p,i,line,iv:lineIv(line,now),start:sg[i].s,paused:k<sg.length-1}}
+ let i=k;while(i>0&&(sg[i-1].t==='pause'||(sk(sg[i-1])===sk(last)&&sg[i-1].p===last.p)))i--;while(sg[i].t==='pause')i++;
+ const line=sg.slice(i).map(x=>({k:x.t==='pause'?'p':'a',s:x.s,e:x.e}));return{t:sk(last),p:last.p,i,line,iv:lineIv(line,now),start:sg[i].s,paused:k<sg.length-1}}
 // end time after `ms` of active time; pauses inside push the end later
 function endAfter(iv,ms){let left=ms;for(const x of iv){const d=x[1]-x[0];if(left<=d)return{T:x[0]+left};left-=d}return null}
 const ivMs=iv=>iv.reduce((t,x)=>t+(x[1]-x[0]),0);
@@ -1489,32 +1592,32 @@ function fixThirds(a,T,now,nx,r,runPaused){const N=x=>ACTS[x.type]?.n||x.type,br
 const thirdTxt=t=>t.length?' · '+t.join(' · '):'';
 async function fixLive(kind,id){buzz();const now=Date.now();
  if(kind==='run'){const r=S.run;if(!r){toast('No run running');return}const ph=runPhase(r,now);if(!ph){toast('The run is paused by a timer – fix that timer instead');return}const d=S.days[r.dayId];if(!d)return;
-  const activeMs=ivMs(ph.iv),isPull=ph.t==='pull',last=r.pieces[r.pieces.length-1];
-  const nexts=nextOpts(null,null,true,isPull?'⛏ Drilling – new run (this run saved at the tube-out time)':`⛏ ${PHASE_N[NEXT_PH[ph.t]]} (this run)`);
-  const extra=isPull?[{k:'to',l:'Depth reached (m)',t:'num',v:r.target}]:[];
+  const activeMs=ivMs(ph.iv),isPull=ph.t==='pull',last=r.pieces[r.pieces.length-1],nph=nextPh(r,ph.t);
+  const nexts=nextOpts(null,null,true,isPull?'⛏ Drilling – new run (this run saved at the tube-out time)':`⛏ ${PHASE_N[nph]} (this run)`);
+  const extra=isPull?[{k:'to',l:'Depth reached (m)',t:'num',v:runDefTo(r)}]:[];
   const v=await fixForm(`Fix ${PHASE_N[ph.t]}`,activeMs,ph.start,nexts,'run',extra);if(!v)return;
   const ms=fixParse(v.dur);if(!fixDurCheck(ms,activeMs))return;const now2=Date.now(),cut=endAfter(lineIv(ph.line,Math.max(now,now2)),ms);if(!cut)return;const T=cut.T;
   if(T>now2){toast("The next entry can't start in the future – nothing changed",true);return}
   const clash=fixClash(d,T,now2+1,null,true);if(clash){toast(clash,true);return}
   if(isPull&&v.to==null){toast('Enter the depth reached for the run',true);return}
   if(isPull){const bad=depthBad(last.from,v.to,true);if(bad){toast(bad,true);return}} // v6.2 QA64-4: it saves the same run end as Run finished, so the same rule (0 m ok, To<From refused)
-  const nx=v.next,nxN=nx==='run'?(isPull?`Drilling (new run${d.dirMode?', directional':''})`:PHASE_N[NEXT_PH[ph.t]]):ACTS[nx]?.n;
+  const nx=v.next,nxN=nx==='run'?(isPull?`Drilling (new run${d.dirMode?', directional':''})`:PHASE_N[nph]):ACTS[nx]?.n;
   const rest=lineRest(ph.line,T);
   const line=`${PHASE_N[ph.t]} ${hm(ph.start)}–${hm(T)} (${fixDur(ms)}) → ${nxN} from ${hm(T)}, ${restState(rest)}${restTxt(rest)}${thirdTxt(nx==='run'?[]:fixThirds(null,T,now2,nx,null,false))}`;
   if(!await fixPreview(`Fix ${PHASE_N[ph.t]}?`,line,isPull?`The run is saved ${fm(r.from)} → ${fm(v.to)} m, tube out at ${hm(T)}.`:''))return;
   const u=fixBegin(d),sg=r.segs;let k=sg.length;while(k>0&&!(sg[k-1].s<T&&sg[k-1].t!=='pause'))k--;  // the phase seg holding T
-  sg.length=k;sg[k-1].e=T;delete r.resume;
+  sg.length=k;sg[k-1].e=T;clrResume(r);
   if(isPull){last.to=v.to;r.to=v.to;r.end=T;delete r.endEarly;d.runs.push(r);d.curDepth=v.to;S.run=null;
    if(nx==='run')fixNewRun(d,v.to,T,rest);else{const b=newAct(nx,T,rest);if(nx==='breakdown'||nx==='water')holdActs(b,T);d.acts.push(b)}}
-  else if(nx==='run'){sg.push(...restSegs(rest,NEXT_PH[ph.t],ph.p));if(sg[sg.length-1].t==='pause')r.resume=NEXT_PH[ph.t]}
-  else{const b=newAct(nx,T,rest);r.resume=NEXT_PH[ph.t];openSeg('pause',ph.p,T);r.holds=[b.id];b.resumeRun=true;if(nx==='breakdown'||nx==='water')holdActs(b,T);d.acts.push(b)}
+  else if(nx==='run'){sg.push(...restSegs(rest,nph,ph.p));if(sg[sg.length-1].t==='pause')setResume(r,nph)}
+  else{const b=newAct(nx,T,rest);setResume(r,nph);openSeg('pause',ph.p,T);r.holds=[b.id];b.resumeRun=true;if(nx==='breakdown'||nx==='water')holdActs(b,T);d.acts.push(b)}
   return fixCommit(u,line)}
  const f=runningActs().find(x=>x.a.id===id);if(!f){toast('That timer is not running');return}const a=f.a,d=f.d;
  if(isActPaused(a)&&Array.isArray(a.pausedBy)&&a.pausedBy.length){toast(`It is paused by ${holdNames(a.pausedBy)||'another timer'} – fix that timer instead`,true);return}
  const ln=actLine(a),activeMs=ivMs(lineIv(ln,now)),r=S.run;
  const held=!!(r&&Array.isArray(r.holds)&&r.holds.includes(a.id)),others=held?r.holds.filter(x=>x!==a.id):[];
  const rs=r?curSeg():null,runPaused=!!(rs&&rs.t==='pause'&&rs.e==null),resumes=runPaused&&(held?!others.length:!(r.holds||[]).length);
- const runLab=!r?'⛏ Drilling – new run':resumes?`⛏ Run resumes (${PHASE_N[r.resume||'drill']})`:!runPaused?'⛏ Drilling – the run keeps going':null;
+ const runLab=!r?'⛏ Drilling – new run':resumes?`⛏ Run resumes (${PHASE_N[getResume(r)]})`:!runPaused?'⛏ Drilling – the run keeps going':null;
  const extra=!r?[{k:'from',l:'New run starts at (m)',t:'num',v:dayDepth(d)}]:[];
  const v=await fixForm(`Fix ${ACTS[a.type]?.n||a.type}`,activeMs,a.s,nextOpts(a.type,a.id,!!runLab,runLab),runLab?'run':'standby',extra);if(!v)return;
  const ms=fixParse(v.dur);if(!fixDurCheck(ms,activeMs))return;const now2=Date.now(),cut=endAfter(lineIv(ln,Math.max(now,now2)),ms);if(!cut)return;const T=cut.T;
@@ -1531,8 +1634,8 @@ async function fixLive(kind,id){buzz();const now=Date.now();
   if(brk)runningActs().forEach(({a:x})=>{if(x!==a&&x!==b&&Array.isArray(x.pausedBy)&&x.pausedBy.includes(a.id))x.pausedBy.push(b.id)}); // hand the held timers to b
   if(held){r.holds.push(b.id);b.resumeRun=true}}                                                          // hand the run's hold to b
  if(nx==='run'&&resumes){// the run takes over the rest of the window as it was: running where the timer ran, paused where it was paused
-  if(held)r.holds.splice(r.holds.indexOf(a.id),1);a.resumeRun=false;const s=curSeg();s.e=T;const ph=r.resume||'drill';S.run.segs.push(...restSegs(rest,ph,s.p));
-  if(curSeg().t!=='pause')delete r.resume}
+  if(held)r.holds.splice(r.holds.indexOf(a.id),1);a.resumeRun=false;const s=curSeg();s.e=T;const ph=getResume(r);S.run.segs.push(...restSegs(rest,ph,s.p));
+  if(curSeg().t!=='pause')clrResume(r)}
  releaseAll(a,T);
  if(b){if(b.type==='breakdown'||b.type==='water')armBreakdown(b,T);else holdRun(b,T);d.acts.push(b)}
  else if(!r)fixNewRun(d,v.from,T,rest);
@@ -1563,10 +1666,10 @@ async function shortenAct(d,a){const ln=actLine(a),iv=lineIv(ln,a.e),activeMs=iv
  const u=fixBegin(d);a.e=T;a.pauses=(a.pauses||[]).filter(p=>p.s<T).map(p=>p.e==null||p.e>T?{...p,e:T}:p);const rp=restPauses(rest),sortP=x=>x.pauses.sort((p,q)=>p.s-q.s);
  if(isNext){if(n.k==='act'){n.x.s=T;n.x.pauses=[...rp,...(n.x.pauses||[])];sortP(n.x)}
   else if(n.k==='pause'){n.p.e=T;n.x.pauses.push(...rp);sortP(n.x)}
-  else if(n.k==='run0'){n.r.segs.unshift(...restSegs(rest,n.g.t,n.g.p))}
-  else{n.pv.e=T;n.r.segs.splice(n.r.segs.indexOf(n.g),0,...restSegs(rest,n.g.t,n.g.p))}}
+  else if(n.k==='run0'){n.r.segs.unshift(...restSegs(rest,sk(n.g),n.g.p))}
+  else{n.pv.e=T;n.r.segs.splice(n.r.segs.indexOf(n.g),0,...restSegs(rest,sk(n.g),n.g.p))}}
  else if(type==='run'){const nr={id:uid(),dayId:d.id,dir:!!d.dirMode,bitId:d.bitId!=null&&String(d.bitId).trim()?String(d.bitId).trim():null,from:v.from,target:v.to,to:v.to,end:E,notes:'',pieces:[{from:v.from,to:v.to,blocked:false}],pauses:[],
-   segs:[{t:'latch',p:0,s:T,e:T},...restSegs(rest,'drill',0),{t:'pull',p:0,s:E,e:E}]};if(v.from==null)nr.noDepth=true;
+   segs:[{t:'latch',p:0,s:T,e:T},...restSegs(rest,'drill',0),{t:'pull',p:0,s:E,e:E}]};if(v.from==null)nr.noDepth=true;if(set6()&&v.from!=null&&v.to!=null&&r2(v.to-v.from)>(+S.settings.runLen||3)+1e-9)nr.bl=6; // v7.0 r1: an after-the-fact run is tagged 6 m only when the typed metres are more than the 3 m run length (blank depths: untagged)
   d.runs.push(nr);d.runs.sort((x,y)=>((x.segs[0]||{}).s||0)-((y.segs[0]||{}).s||0))}
  else d.acts.push({id:uid(),type,f:{},notes:'',s:T,e:E,pauses:rp});
  return fixCommit(u,line)}
@@ -1706,8 +1809,10 @@ function endShiftBtn(){return `<button class="btn grn" data-a="endShift" id="end
 window.addEventListener('online',()=>{if(driveConfigured()&&S&&S.settings&&S.settings.drivePending&&tokenOk()&&!drv.busy&&$('#modal').hidden)driveBackup('online')});
 
 /* ===== v6: rod count on deck ===== */
+// v7.0: with the 6 m barrel picked, the count starts with a 6 m barrel (the Core barrel setting is not changed; saved counts keep their own barrelLen)
+function rcBarrelDef(st){const b=st.barrelLen==null?3:+st.barrelLen;return set6()?Math.max(6,b||0):b}
 function rodCountSheet(d,act){return new Promise(res=>{
- const st=S.settings,f=(act&&act.f)||{};const o={per:+st.standSize===3?3:2,stands:0,singles:0,rodLen:+st.rodLen||3,barrel:st.barrelOn!==false,barrelLen:st.barrelLen==null?3:+st.barrelLen,depth:f.depth!=null?f.depth:dayDepth(d),notes:'',inReport:true};
+ const st=S.settings,f=(act&&act.f)||{};const o={per:+st.standSize===3?3:2,stands:0,singles:0,rodLen:+st.rodLen||3,barrel:st.barrelOn!==false,barrelLen:rcBarrelDef(st),depth:f.depth!=null?f.depth:dayDepth(d),notes:'',inReport:true};
  if(f.count){o.stands=Math.floor(f.count/o.per);o.singles=f.count%o.per}
  const m=$('#modal');
  const draw=()=>{const c=rcCalc(o),ok=c.depth!=null&&Math.abs(c.diff)<0.05;
@@ -2326,7 +2431,7 @@ async function shareText(title,text){
 /* ===== v6: bit alerts (slow bit / bit life) – a banner under the timer controls, never over them ===== */
 const bitAlertVib=new Set();
 function liveRunM(r){if(!r)return null;if(r.nowDepth!=null&&isFinite(+r.nowDepth))return r2(+r.nowDepth-r.from);
- const blk=(r.pieces||[]).filter(p=>p.blocked&&p.to!=null);if((r.segs||[]).some(s=>s.t==='pull'))return r2((r.to??(blk.length?Math.max(...blk.map(p=>p.to)):r.target))-r.from);return null}
+ const blk=(r.pieces||[]).filter(p=>p.blocked&&p.to!=null);if((r.segs||[]).some(s=>s.t==='pull'))return r2((r.to??(blk.length?Math.max(...blk.map(p=>p.to)):runDefTo(r)))-r.from);return null}
 function bitRuns(bit,exclude){const out=[];if(!bit)return out;allDays().forEach(d=>(d.runs||[]).forEach(r=>{if(r&&r.bitId===bit&&r.id!==exclude&&r.to!=null)out.push(r)}));return out}
 function bitAvg(bit,exclude){let m=0,h=0,n=0;bitRuns(bit,exclude).forEach(r=>{const st=runStats(r),dh=H(st.drill);if(st.m>0&&dh>0){m+=st.m;h+=dh;n++}});return{n,rate:n>=3&&h>0?m/h:null}}
 function bitTotalM(bit){let m=bitRuns(bit,S.run&&S.run.id).reduce((t,r)=>t+Math.max(0,runStats(r).m),0);if(S.run&&S.run.bitId===bit){const x=liveRunM(S.run);if(x>0)m+=x}return r2(m)}
@@ -2570,29 +2675,40 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
    (fixBegin / fixCommit). No new data fields, so no migration; the shared calc (runStats → dayCalc / agg / stats) reads it as usual.
    Only the current piece is changed (time from before a block stays as it is); a blocked tube's Drill/Pull boundary is not moved.
    A finished run that already has typed times (r.ov, from ✎ Edit run) gets the change in those typed times, total kept. */
-const TILE_PAIR={latch:['latch','drill'],drill:['drill','pull'],pull:['drill','pull']},TILE_N={latch:'Latch',drill:'Drill',pull:'Pull'};
+const TILE_PAIR={latch:['latch','drill'],drill:['drill','pull'],pull:['drill','pull'],rod:['rod','drill']},TILE_N={latch:'Latch',drill:'Drill',pull:'Pull',rod:'Rod'}; // v7.0: Rod ↔ second Drill
 const tileRecv=k=>{const[a,b]=TILE_PAIR[k];return k===a?b:a};
 function tilePlan(r,k,X,now=Date.now()){const[A,B]=TILE_PAIR[k],R=tileRecv(k),st=runStats(r),sg=r.segs||[];
  const clampTo=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
- if(r.ov&&(r.ov[A]!=null||r.ov[B]!=null)){const hi=st[k]+st[R],Xc=clampTo(X,0,hi);return{mode:'ov',k,R,X,Xc,lo:0,hi,clamped:Xc!==X,cur:st[k],curR:st[R],newK:Xc,newR:st[R]-(Xc-st[k]),total:st.total}}
+ if(r.ov&&(r.ov[A]!=null||r.ov[B]!=null||(hasRodSeg(r)&&(r.ov.drill!=null||r.ov.rod!=null)))){const hi=st[k]+st[R],Xc=clampTo(X,0,hi);return{mode:'ov',k,R,X,Xc,lo:0,hi,clamped:Xc!==X,cur:st[k],curR:st[R],newK:Xc,newR:st[R]-(Xc-st[k]),total:st.total}}
  const P=Math.max(0,...sg.filter(s=>s.t!=='pause').map(s=>+s.p||0));
  if(B==='pull'&&r.pieces&&r.pieces[P]&&r.pieces[P].blocked)return{err:'This tube is blocked – Drill and Pull can be fixed after the re-run starts.'};
- const idx=sg.map((s,i)=>i).filter(i=>(+sg[i].p||0)===P&&(sg[i].t===A||sg[i].t===B));
+ let idx=sg.map((s,i)=>i).filter(i=>(+sg[i].p||0)===P&&(sk(sg[i])===A||sk(sg[i])===B));
+ if(hasRodSeg(r)&&idx.length){const g=tileGroup(sg,P,A,B);if(g.err)return g;idx=g.idx} // v7.0: a run with a rod step – only the steps that touch (Latch|Drill 1, Rod|Drill 2, Drill 2|Pull)
  if(!idx.length)return{err:`No ${TILE_N[A]} or ${TILE_N[B]} time on this run yet – nothing to move.`};
  const i0=idx[0],i1=idx[idx.length-1],slice=sg.slice(i0,i1+1);
- if(slice.some(s=>s.t!==A&&s.t!==B&&s.t!=='pause'))return{err:'These steps are mixed up on this run – use ✎ Edit run instead.'};
- let seenB=false;for(const s of slice){if(s.t===B)seenB=true;else if(s.t===A&&seenB)return{err:'These steps are mixed up on this run – use ✎ Edit run instead.'}}
- const len=s=>Math.max(0,(s.e==null?now:s.e)-s.s);let aMs=0,bMs=0;slice.forEach(s=>{if(s.t===A)aMs+=len(s);else if(s.t===B)bMs+=len(s)});
+ if(slice.some(s=>sk(s)!==A&&sk(s)!==B&&s.t!=='pause'))return{err:'These steps are mixed up on this run – use ✎ Edit run instead.'};
+ let seenB=false;for(const s of slice){if(sk(s)===B)seenB=true;else if(sk(s)===A&&seenB)return{err:'These steps are mixed up on this run – use ✎ Edit run instead.'}}
+ const len=s=>Math.max(0,(s.e==null?now:s.e)-s.s);let aMs=0,bMs=0;slice.forEach(s=>{if(sk(s)===A)aMs+=len(s);else if(sk(s)===B)bMs+=len(s)});
  const pk=k===A?aMs:bMs,others=st[k]-pk,lo=Math.max(0,others),hi=others+aMs+bMs,Xc=clampTo(X,lo,hi);
  const newA=k===A?Xc-others:(aMs+bMs)-(Xc-others);
  const out=[];let acc=0;slice.forEach(s=>{if(s.t==='pause'){out.push(Object.assign({},s));return}const L=len(s);
-  if(acc+L<=newA)out.push(Object.assign({},s,{t:A}));else if(acc>=newA)out.push(Object.assign({},s,{t:B}));
-  else{const T=s.s+(newA-acc);out.push(Object.assign({},s,{t:A,e:T}),Object.assign({},s,{t:B,s:T}))}acc+=L});
- const segs=[];out.forEach(s=>{const p=segs[segs.length-1];if(p&&s.t!=='pause'&&p.t===s.t&&p.p===s.p&&p.e!=null&&p.e===s.s)p.e=s.e;else segs.push(s)});
+  if(acc+L<=newA)out.push(relSeg(s,A));else if(acc>=newA)out.push(relSeg(s,B));
+  else{const T=s.s+(newA-acc);out.push(relSeg(s,A,{e:T}),relSeg(s,B,{s:T}))}acc+=L});
+ const segs=[];out.forEach(s=>{const p=segs[segs.length-1];if(p&&s.t!=='pause'&&sk(p)===sk(s)&&p.p===s.p&&p.e!=null&&p.e===s.s)p.e=s.e;else segs.push(s)});
  return{mode:'segs',k,R,X,Xc,lo,hi,clamped:Xc!==X,cur:st[k],curR:st[R],newK:Xc,newR:st[R]-(Xc-st[k]),total:st.total,i0,i1,segs}}
-function tileApply(r,p){if(p.mode==='ov'){r.ov[p.k]=p.newK;r.ov[p.R]=p.newR;return}
- const sg=r.segs,lastAct=()=>{for(let i=sg.length-1;i>=0;i--)if(sg[i].t!=='pause')return sg[i].t;return null},was=lastAct();
- sg.splice(p.i0,p.i1-p.i0+1,...p.segs);const now=lastAct();if(r.resume&&r.resume===was&&now)r.resume=now}
+function tileApply(r,p){if(p.mode==='ov'){ovSet(r,{[p.k]:p.newK,[p.R]:p.newR});return}
+ const sg=r.segs,lastAct=()=>{for(let i=sg.length-1;i>=0;i--)if(sg[i].t!=='pause')return sk(sg[i]);return null},was=lastAct();
+ sg.splice(p.i0,p.i1-p.i0+1,...p.segs);const now=lastAct();if(r.resume&&getResume(r)===was&&now)setResume(r,now)}
+// v7.0: on a run with a rod step, pick the stretch where A meets B in piece P: Latch|Drill 1, Rod|Drill 2, or Drill 2|Pull
+// (contiguous steps of type A / B / pause, starting at the first A). Drill↔Pull never reaches back past the rod into Drill 1.
+function tileGroup(sg,P,A,B){const ok=i=>{const t=sk(sg[i]);return t===A||t===B||t==='pause'};const gs=[];let cur=[];
+ sg.forEach((s,i)=>{if((+s.p||0)!==P){if(cur.length){gs.push(cur);cur=[]}return}if(ok(i)){cur.push(i)}else if(cur.length){gs.push(cur);cur=[]}});if(cur.length)gs.push(cur);
+ const lastRod=sg.reduce((m,s,i)=>(+s.p||0)===P&&sk(s)==='rod'?i:m,-1);
+ const cut=g=>{let j=g.findIndex(i=>sk(sg[i])===A);if(A==='rod'){let pv=null;g.forEach((i,n)=>{const k=sk(sg[i]);if(k==='pause')return;if(k==='rod'&&pv!=='rod')j=n;pv=k})} /* r2: with several rods, the last rod step */if(j<0)j=0;g=g.slice(j);while(g.length&&sg[g[0]].t==='pause')g.shift();while(g.length&&sg[g[g.length-1]].t==='pause')g.pop();return g};
+ let c=gs.map(cut).filter(g=>g.length);if(B==='pull'&&lastRod>=0)c=c.filter(g=>g[0]>lastRod);
+ if(!c.length)return{err:B==='pull'?'Adding the rod now – fix Drill / Pull after the second drill starts.':`No ${TILE_N[A]} time on this run yet – nothing to move.`};
+ const ab=c.filter(g=>{let a=false;for(const i of g){const t=sk(sg[i]);if(t===A)a=true;else if(t===B&&a)return true}return false});
+ const withA=c.filter(g=>g.some(i=>sk(sg[i])===A));const g=ab.length?ab[ab.length-1]:withA.length?withA[withA.length-1]:c[c.length-1];return{idx:g.filter(i=>sk(sg[i])!=='pause')}}
 function tileRun(el){if(el.dataset.r){const d=S.days[el.dataset.d],r=d&&(d.runs||[]).find(x=>String(x.id)===String(el.dataset.r));return r?{r,d,live:false}:null}
  const r=S.run;if(!r)return null;const d=S.days[r.dayId];return d?{r,d,live:true}:null}
 async function tileFix(el){buzz();const k=el.dataset.v;if(!TILE_PAIR[k])return;let x=tileRun(el);if(!x){toast('That run is gone');return}
@@ -2747,7 +2863,8 @@ function updDerived(){const d=D();if(!d)return;const c=d.cross||{},set=(id,t)=>{
 // The one import path: used by Import backup (file) and Restore from Google Drive. save → load() (runs migrations) → save.
 function applyImport(data,mode){
  const keep=S&&S.settings?{drivePending:S.settings.drivePending,driveLast:S.settings.driveLast,driveConsented:S.settings.driveConsented}:{};
- if(mode==='replace'){S=data}else{if(S&&S._corrupt)S.days={};Object.assign(S.days,data.days);if(data.crossDays&&typeof data.crossDays==='object')S.crossDays=Object.assign({},S.crossDays||{},data.crossDays);if(data.settings)S.settings=Object.assign({},S.settings,data.settings);if(data.cur)S.cur=data.cur;
+ const b6=!!(S&&S.settings&&S.settings.barrel6===true); // v7.0: Merge keeps this phone's barrel choice (Replace brings the backup's)
+ if(mode==='replace'){S=data}else{if(S&&S._corrupt)S.days={};Object.assign(S.days,data.days);if(data.crossDays&&typeof data.crossDays==='object')S.crossDays=Object.assign({},S.crossDays||{},data.crossDays);if(data.settings){S.settings=Object.assign({},S.settings,data.settings);if(b6)S.settings.barrel6=true;else delete S.settings.barrel6}if(data.cur)S.cur=data.cur;
   if(data.maint&&Array.isArray(data.maint.log)){const M=maintEnsure();maintIds(M.log);const inc=maintIds(data.maint.log.filter(e=>e&&typeof e==='object').map(e=>Object.assign({},e)));inc.forEach(e=>{const i=M.log.findIndex(x=>x&&typeof x==='object'&&String(x.id)===String(e.id));if(i>=0)M.log[i]=e;else M.log.push(e)});M.log=maintDedupe(M.log)}
   if(Array.isArray(data.flowTests)){if(!Array.isArray(S.flowTests))S.flowTests=[];data.flowTests.filter(flowOk).forEach(e=>{const x=Object.assign({},e);if(!x.id)x.id=flowIdOf(x);const i=S.flowTests.findIndex(y=>y&&String(y.id)===String(x.id));if(i>=0){if(flowOk(x))S.flowTests[i]=x}else S.flowTests.push(x)})}
   } // v6.3: merge adds / overwrites oil changes by id; v6.4 (QA66-a/b): id-less entries get content ids first (a repeat merge overwrites, never duplicates), then one per item per week, newest kept. v6.9: flow tests merge by id (invalid / null rows skipped). Merge does not overwrite the phone's last bucket size / unit.
@@ -2779,6 +2896,7 @@ if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
 load();render();wake();
 window.App={S:()=>S,A,tpFill,shiftMap,shiftsCovered,isMyName,nextDayPlan,maintDedupe,maintIds,exportData,weekStart,maintWeek,maintDone,bfCalc,bfDay,save:()=>save(),takeSafe0,waterCard,extraRows,statsData,statsText,statRange,setStat:(f,a,b)=>{statF=f;if(a!=null)statCustom.from=a;if(b!=null)statCustom.to=b},bitAlerts,bitAvg,bitTotalM,liveRunM,bfMetres,bfIsMe,helperOut,drillLabel,myName:()=>myName(),bfStage:()=>bfStage,hitchText,schedType,rotaAnchorFor,paceCalc,rcCalc,wrapData,bfCheck,bf:()=>bfRows,setBf:r=>{bfRows=r},crewStr,dataCounts,driveConfigured,drv,dayCalc,agg,stats,reportText,buildComments,periodAt,hitchInfo,workDate,cutoffHour,runStats,mineCalc,crossCalc,mineOverlap,actH,actElapsedMs,isActPaused,pausedMs,beginActPause,endActPause,pauseRun,resumeRun,loadError:()=>loadError,render,setTab:t=>{tab=t;viewDay=null;render()}};
 Object.assign(window.App,{newRunPlan,applyNewRun,newRunDefaults,lastEndOn,runDate,noWork,tilePlan,tileApply,swRate,swMs,swFmt,swGet,rpmCalc,rpiCalc,rpiBand,rpmAvg,rpmOf,rpmLoadFile,RP:()=>RP,rpmVid:()=>rpmVid}); // == v6.7 RPM
+Object.assign(window.App,{ovSet,endDef,sk,mkSeg,is6,hasRodSeg,rodAdded,runDefTo,canSwitch,nextPh,getResume,rcBarrelDef,tileGroup,rodEvents,rodList}); // == v7.0 6 m barrel (r2: rodEvents, rodList)
 Object.assign(window.App,{flowGpm,flowGal,flowChart,flowEstimate,flowDefault,flowList,flowOk,flowHasPref,flowViewStr,flowGaugeOk,flowMs,flowClk,flowSecNow,US_GAL_L,r1,FL:()=>FL}); // == v6.9 Flow
 </script>
 </body>
